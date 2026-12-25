@@ -217,6 +217,7 @@ class Monitor:
         longest = max(spec.lab_seconds(policy.long) for policy in spec.burn_policies)
         self.samples = Samples(retention_seconds=longest + 10 * interval)
         self.alerts = AlertBook()
+        self._burn: dict[str, dict[str, float | None]] = {}
         self._last_scrape: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -271,6 +272,7 @@ class Monitor:
                     )
                     burn = None if ratio is None else slo.burn_rate(ratio, objective)
                     BURN.labels(objective.name, window).set(burn or 0.0)
+                    self._burn.setdefault(objective.name, {})[window] = burn
                     burns.append(burn)
                 # Both windows must agree: the long one says it matters, the short one says it is still happening.
                 condition = all(burn is not None and burn > policy.burn for burn in burns)
@@ -312,6 +314,7 @@ class Monitor:
             return {
                 "ts": now,
                 "values": self.samples.snapshot(now, STALE_AFTER_INTERVALS * self.interval),
+                "burn": {name: dict(windows) for name, windows in self._burn.items()},
                 "firing": self.alerts.firing(),
             }
 

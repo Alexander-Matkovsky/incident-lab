@@ -19,7 +19,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 CA_KEY, CA_CERT, EDGE_PEM = "ca.key", "ca.pem", "edge.pem"
 # Renew when a third of the lifetime is left, as cert-manager does by default.
@@ -57,6 +57,21 @@ def _write_private(path: Path, data: bytes) -> None:
     os.replace(temporary, path)
 
 
+def _key_usage(signs_certificates: bool) -> x509.KeyUsage:
+    """Strict verifiers (Python 3.13 among them) reject certificates that do not say what their key is for."""
+    return x509.KeyUsage(
+        digital_signature=not signs_certificates,
+        key_cert_sign=signs_certificates,
+        crl_sign=signs_certificates,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        encipher_only=False,
+        decipher_only=False,
+    )
+
+
 def create_ca(tls_dir: Path, now: float) -> None:
     key = ec.generate_private_key(ec.SECP256R1())
     name = _name("Incident Lab CA")
@@ -69,6 +84,8 @@ def create_ca(tls_dir: Path, now: float) -> None:
         .not_valid_before(_utc(now - 60))
         .not_valid_after(_utc(now + 30 * 86400))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(_key_usage(signs_certificates=True), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
         .sign(key, hashes.SHA256())
     )
     tls_dir.mkdir(parents=True, exist_ok=True)
@@ -103,6 +120,11 @@ def issue(tls_dir: Path, now: float, valid_for: float, already_used: float = 0.0
             ),
             critical=False,
         )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(_key_usage(signs_certificates=False), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_certificate.public_key()), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
     pem = key.private_bytes(

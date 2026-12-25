@@ -191,7 +191,8 @@ class Store:
             dead_ids = tuple(row_.id for row_ in dead)
             if row is None:
                 return Claim(job=None, dead_lettered=dead_ids)
-            items = connection.execute(select(orders.c.items).where(orders.c.id == row.order_id)).scalar_one()
+            # By key, not attribute: `orders.c.items` is the collection's own `items()` method.
+            items = connection.execute(select(orders.c["items"]).where(orders.c.id == row.order_id)).scalar_one()
         job = Job(row.id, row.order_id, row.attempts, row.enqueued_at, row.traceparent, items)
         return Claim(job=job, dead_lettered=dead_ids)
 
@@ -237,6 +238,12 @@ class Store:
             oldest = connection.execute(select(func.min(jobs.c.enqueued_at)).where(waiting)).scalar()
         depth = {QUEUED: 0, RUNNING: 0, DEAD: 0} | {status: count for status, count in counts}
         return QueueStats(depth=depth, oldest_waiting_seconds=max(0.0, now - oldest) if oldest is not None else 0.0)
+
+    def order_counts(self) -> dict[str, int]:
+        """Orders by status. After a drill this answers "was any accepted order lost?"."""
+        with self.engine.connect() as connection:
+            rows = connection.execute(select(orders.c.status, func.count()).group_by(orders.c.status)).all()
+        return {status: count for status, count in rows}
 
     def dead_letters(self, limit: int = 20) -> list[dict[str, Any]]:
         with self.engine.connect() as connection:

@@ -60,6 +60,17 @@ page +40, edge admin +80, edge HTTPS +443.
 | `LAB_EVENTS_FILE` | unset | When set, platform events are appended to this file as JSON lines |
 | `LAB_STATE_DIR` | `.lab` | Database, logs, traces, certificates of the lab runtime |
 | `LAB_PORT_BASE` | `47100` | See above |
+| `HOST` | `0.0.0.0` | Listen address. The lab runtime sets `127.0.0.1` |
+| `EDGE_CERT_SECONDS` | `7776000` (90 days) | Lifetime of a certificate the edge issues. 3600 in the lab |
+| `EDGE_RENEW_CHECK_SECONDS` | `60` | How often the edge checks whether its certificate is due. 1 in the lab |
+| `MONITOR_TARGETS` | empty | Comma list `name=url` of `/metrics` endpoints to scrape |
+| `MONITOR_PROBE`, `MONITOR_CA` | unset | `host:port` of the edge to probe from outside, and the CA to trust |
+| `MONITOR_INTERVAL` | `1` | Seconds between scrape and evaluation rounds |
+| `SLO_FILE` | `slo/slos.yaml` | The objectives the monitor evaluates |
+| `LAB_BOOT_OVERRIDES` | `{}` | JSON, per process extra environment at start (a drill's starting state) |
+
+The lab monitor adds a `target` label to every sample it scrapes, as Prometheus adds `instance`, because
+the two API slots export the same series names.
 
 ## Metrics that alerts and dashboards depend on
 
@@ -101,14 +112,15 @@ Every component appends one JSON object per line to `LAB_EVENTS_FILE`:
 {"ts": 1798222212.41, "source": "rollout", "kind": "rollback", "role": "mitigate", "text": "Canary 1.1.0 rolled back: 52% of its requests failed"}
 ```
 
-`source` is one of `lab`, `operator`, `monitor`, `rollout`, `supervisor`, `edge`, `worker`.
+`source` is one of `lab`, `operator`, `monitor`, `rollout`, `supervisor`, `edge`, `worker`, `migration`.
 `role` is one of `inject`, `symptom`, `detect`, `mitigate`, `operator`, `recover`, `info`.
 Alert events also carry `alert` and `state` (`firing` or `resolved`).
 
 ## Run record
 
 A drill writes `runs/<scenario>/<run_id>.json`. `lab publish` bundles the latest run of each scenario,
-with history, into `site/data/runs.json`, which is all the incident page reads.
+with history, into `site/data/runs.json` and `site/data/runs.js` (the same document assigned to
+`window.INCIDENT_LAB`, so the page also opens straight from the file system). The page reads nothing else.
 
 ```json
 {
@@ -149,7 +161,7 @@ with history, into `site/data/runs.json`, which is all the incident page reads.
         "passed": true,
         "marks": {"injected": 12.0, "detected": 20.4, "mitigated": 20.6, "recovered": 27.0},
         "durations": {"detect_s": 8.4, "mitigate_s": 8.6, "recover_s": 15.0},
-        "impact": {"requests": 1160, "failed": 9, "slow": 2},
+        "impact": {"requests": 160, "failed": 8, "slow": 0, "window_s": 8.0},
         "events": [
           {"t": 12.0, "source": "lab", "role": "inject", "text": "Deployed 1.1.0 as a canary"},
           {"t": 20.4, "source": "rollout", "role": "detect", "text": "CanaryAnalysisFailed: 52% of canary requests failed"},
@@ -174,9 +186,19 @@ with history, into `site/data/runs.json`, which is all the incident page reads.
 ```
 
 - All `t` values and `marks` are seconds since the drill started measuring. `durations` are seconds since
-  `marks.injected`.
+  `marks.injected`. `marks.resolved` and `durations.resolve_s` say when the expected alert cleared.
+- `recovered` is the start of the first five seconds in a row in which no customer request failed and
+  the scenario's own signal was back on the good side of its alert threshold. Samples are taken once a
+  second, so recovery is known to the second, detection and mitigation to the millisecond of their events.
+- `impact` counts the load generator's requests between injection and recovery (`window_s` seconds).
+  `failed` is a 5xx answer, a timeout or a refused connection. `slow` is an answer that took over 500 ms.
+- Each run also carries `commit` and `environment` (with `load_average`, the machine's one minute load
+  when the record was written). The bundle shows those of the latest run.
+- `history` covers every recorded run of the scenario. Failed runs count in `runs`; only passed runs
+  enter the `detect_s` and `recover_s` spreads, which are `null` when there is none.
 - `healing` is `self` (the system recovered without a person) or `runbook` (a scripted runbook step was
   needed; it appears as an event with role `operator`).
 - A series value is `null` where nothing was sampled. `focus.unit` is `percent` (values are 0 to 1),
-  `ms`, `s` or `ratio` (0 to 1 of a limit).
+  `ms`, `s`, `ratio` (0 to 1 of a limit) or `x` (a burn rate). `series.burn_rate` is the lower of the
+  two fast-burn windows of the protected objective: the alert fires exactly while it is above the threshold.
 - `mitigated` may be `null` when recovery needed no separate mitigation.
