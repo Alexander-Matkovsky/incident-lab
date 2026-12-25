@@ -1,0 +1,95 @@
+# The only place objectives and alerts are defined.
+#
+# Two consumers read this file:
+#   - `lab rules` generates the Prometheus rules under deploy/ from it.
+#   - The lab monitor evaluates it directly, with every duration divided by `time_compression`.
+
+# One hour of real alerting time takes one minute in the lab, so a drill fits in two minutes.
+time_compression: 60
+
+slos:
+  - name: availability
+    description: Requests answered without a server error, counted at the edge.
+    objective: 0.995
+    total: edge_requests_total
+    bad: edge_requests_total{code_class="5xx"}
+    runbook: docs/runbooks/database-lock.md
+
+  - name: latency
+    description: Requests answered within 500 ms, timed at the edge.
+    objective: 0.99
+    total: edge_request_duration_seconds_count
+    good: edge_request_duration_seconds_bucket{le="0.5"}
+    runbook: docs/runbooks/database-lock.md
+
+  - name: freshness
+    description: Jobs picked up by a worker within 2 seconds of the order being accepted.
+    objective: 0.99
+    total: job_wait_seconds_count
+    good: job_wait_seconds_bucket{le="2.0"}
+    runbook: docs/runbooks/stuck-queue.md
+
+# Multi-window, multi-burn-rate alerts (Google SRE Workbook, chapter 5).
+# An alert fires only while both windows burn faster than `burn` times the sustainable rate:
+# the long window proves the loss is significant, the short window proves it is still happening.
+burn_alerts:
+  - suffix: FastBurn
+    severity: page
+    burn: 14.4   # 2% of a 30 day budget gone in one hour
+    long: 1h
+    short: 5m
+  - suffix: SlowBurn
+    severity: ticket
+    burn: 6      # 5% of a 30 day budget gone in six hours
+    long: 6h
+    short: 30m
+
+# Alerts that are not burn rates. Each names the objective it protects.
+# `value` is the production threshold, `lab_value` replaces it in the lab where time is compressed.
+# `prometheus_expr` replaces the generated expression where Kubernetes exposes the signal differently.
+alerts:
+  - name: QueueStalled
+    severity: page
+    protects: freshness
+    summary: The oldest waiting job has been waiting too long. No job is being started.
+    metric: queue_oldest_age_seconds
+    op: ">"
+    value: 300
+    lab_value: 5
+    for: 2m
+    runbook: docs/runbooks/stuck-queue.md
+
+  - name: MemoryNearLimit
+    severity: ticket
+    protects: availability
+    summary: A process is above 80% of its memory limit and will be killed at 100%.
+    metric: lab_process_memory_utilisation
+    op: ">"
+    value: 0.8
+    for: 2m
+    runbook: docs/runbooks/memory-leak.md
+    prometheus_expr: >-
+      max by (pod, container) (container_memory_working_set_bytes{namespace="incident-lab", container!=""})
+      / on (pod, container)
+      max by (pod, container) (kube_pod_container_resource_limits{namespace="incident-lab", resource="memory"})
+      > 0.8
+
+  - name: CertExpiringSoon
+    severity: page
+    protects: availability
+    summary: The edge certificate is close to expiry, so automatic renewal is not working.
+    metric: probe_cert_seconds_remaining
+    op: "<"
+    value: 1209600   # 14 days
+    lab_value: 25
+    for: 2m
+    runbook: docs/runbooks/expiring-certificate.md
+    prometheus_expr: probe_ssl_earliest_cert_expiry{job="edge-probe"} - time() < 1209600
+
+# Raised by the rollout itself, not by a rule. Listed so the alert catalogue is complete.
+notifications:
+  - name: CanaryAnalysisFailed
+    severity: ticket
+    protects: availability
+    summary: A canary failed its analysis and was rolled back automatically.
+    runbook: docs/runbooks/bad-release.md

@@ -1,0 +1,22 @@
+# Runtime state of the lab: database, logs, traces, certificates, process ids.
+.lab/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# Editors and macOS
+.DS_Store
+.idea/
+.vscode/
