@@ -158,6 +158,27 @@ resource "helm_release" "kube_prometheus_stack" {
   })]
 }
 
+# Teardown order, found by running `terraform destroy`: the Prometheus object carries a finalizer
+# that only the operator can clear, and uninstalling the chart removes the operator at the same
+# moment, then waits ten minutes for an object that can no longer go away. So on destroy the
+# Prometheus object is deleted first, while its operator still runs. Terraform destroys this
+# resource before the release because it depends on it. It does nothing on apply.
+resource "terraform_data" "prometheus_teardown" {
+  input = kind_cluster.lab.kubeconfig_path
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = "kubectl --namespace monitoring delete prometheus --all --wait --timeout=120s"
+    environment = {
+      KUBECONFIG = self.input
+    }
+    # A cluster that is already half gone must not block its own removal.
+    on_failure = continue
+  }
+
+  depends_on = [helm_release.kube_prometheus_stack]
+}
+
 # ---- 4. the application ------------------------------------------------------------------------
 
 # A command and not a Terraform resource on purpose. Providers that manage Kubernetes

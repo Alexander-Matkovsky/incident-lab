@@ -215,20 +215,12 @@ jobs:
         # The lab overlay asks for incident-lab:dev, which is the tag inside this file.
         run: kind load image-archive "$RUNNER_TEMP/incident-lab.tar" --name incident-lab
 
-      - name: Install cert-manager, Argo Rollouts and Prometheus
+      - name: Install Prometheus, cert-manager and Argo Rollouts
         # The same charts and versions as deploy/terraform/main.tf, with the same trimming:
         # the manifests use custom resources of all three, and the canary analysis asks Prometheus.
+        # Prometheus goes first, because cert-manager is installed with a ServiceMonitor and that
+        # kind of object exists only once the Prometheus Operator has brought its definitions.
         run: |
-          helm upgrade --install cert-manager cert-manager \
-            --repo https://charts.jetstack.io --version "$CERT_MANAGER_CHART_VERSION" \
-            --namespace cert-manager --create-namespace \
-            --set crds.enabled=true \
-            --wait --timeout 5m
-          helm upgrade --install argo-rollouts argo-rollouts \
-            --repo https://argoproj.github.io/argo-helm --version "$ARGO_ROLLOUTS_CHART_VERSION" \
-            --namespace argo-rollouts --create-namespace \
-            --set controller.replicas=1 \
-            --wait --timeout 5m
           helm upgrade --install kube-prometheus-stack kube-prometheus-stack \
             --repo https://prometheus-community.github.io/helm-charts --version "$KUBE_PROMETHEUS_STACK_CHART_VERSION" \
             --namespace monitoring --create-namespace \
@@ -249,6 +241,20 @@ jobs:
           # afterwards, so wait for that separately.
           kubectl --namespace monitoring wait prometheus/kube-prometheus-stack-prometheus \
             --for=condition=Available --timeout=300s
+          # The ServiceMonitor with honorLabels is what gives CertExpiringSoon its data: without
+          # it the alert's expression matches nothing and the alert can never fire.
+          helm upgrade --install cert-manager cert-manager \
+            --repo https://charts.jetstack.io --version "$CERT_MANAGER_CHART_VERSION" \
+            --namespace cert-manager --create-namespace \
+            --set crds.enabled=true \
+            --set prometheus.servicemonitor.enabled=true \
+            --set prometheus.servicemonitor.honorLabels=true \
+            --wait --timeout 5m
+          helm upgrade --install argo-rollouts argo-rollouts \
+            --repo https://argoproj.github.io/argo-helm --version "$ARGO_ROLLOUTS_CHART_VERSION" \
+            --namespace argo-rollouts --create-namespace \
+            --set controller.replicas=1 \
+            --wait --timeout 5m
 
       - name: Deploy the lab overlay
         run: kubectl apply --kustomize deploy/k8s/overlays/lab
