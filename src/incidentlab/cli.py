@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from incidentlab.platform.stack import REPO_ROOT, LabClient, Layout
 from incidentlab.store import Store
 
 SITE_DIR = REPO_ROOT / "site"
+README = REPO_ROOT / "README.md"
 RUNS_DIR = REPO_ROOT / "runs"
 
 
@@ -171,6 +173,8 @@ def cmd_publish(args: argparse.Namespace) -> int:
     recorded = sum(1 for entry in document["scenarios"] if entry["run"])
     _say(f"{recorded} of {len(document['scenarios'])} scenarios have a recorded run")
     _say("Wrote " + ", ".join(str(path.relative_to(REPO_ROOT)) for path in written))
+    if record.write_results(document, README):
+        _say("Updated the results table in README.md")
     return 0
 
 
@@ -273,7 +277,11 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args: Any = _parser().parse_args(argv)
-    sys.exit(args.handler(args))
+    try:
+        sys.exit(args.handler(args))
+    except urllib.error.URLError as error:
+        # Commands that talk to a running lab: say what is wrong instead of printing a traceback.
+        sys.exit(f"The lab does not answer ({error.reason}). Start it with `make up` and check LAB_PORT_BASE.")
 
 
 if __name__ == "__main__":

@@ -52,6 +52,9 @@
   const STRIP = { plot: 190, labelRow: 16, footer: 40, right: 10, ruleGap: 4, labelGap: 6 };
   // Thresholds for switching the strip chart to a logarithmic axis, see stripModel.
   const LOG_AXIS = { range: 100, floor: 0.05 };
+  // A drill records a long, uneventful baseline before it injects (the alert windows need one).
+  // The chart shows only its last seconds, so the incident is not squeezed into a corner.
+  const LEAD_IN_S = 15;
 
   // ---- Helpers -------------------------------------------------------------------------------
 
@@ -213,7 +216,9 @@
     const focus = run.focus ?? {};
     const times = run.series?.t ?? [];
     const values = run.series?.[focus.series] ?? [];
-    const points = times.map((time, index) => [time, values[index]]).filter(([time]) => isNum(time));
+    const origin = isNum(run.marks?.injected) ? run.marks.injected : null;
+    const from = origin === null ? -Infinity : origin - LEAD_IN_S;
+    const points = times.map((time, index) => [time, values[index]]).filter(([time]) => isNum(time) && time >= from);
     const present = points.map(([, value]) => value).filter(isNum);
     const threshold = isNum(focus.threshold) ? focus.threshold : null;
     const low = Math.min(...present, ...(threshold === null ? [] : [threshold]));
@@ -226,7 +231,8 @@
       dataHigh: Math.max(...present),
       start: points[0]?.[0],
       end: points.at(-1)?.[0],
-      origin: isNum(run.marks?.injected) ? run.marks.injected : null,
+      origin,
+      recorded: times.length,
       marks: MARKS.filter(([key]) => isNum(run.marks?.[key])).map(([key, role, label]) => ({ role, label, at: run.marks[key] })),
       // A stretch far below the rest (a certificate with seconds left, next to one with an hour
       // left) would lie flat on the floor of a linear axis, together with its threshold. When the
@@ -328,7 +334,8 @@
         ];
       }),
       // Above the line where there is room, below it at the top of the plot.
-      thresholdY !== null && svg('text', { class: 'c-strong c-halo', x: right - 4, y: thresholdY - top < 18 ? thresholdY + 14 : thresholdY - 6, 'text-anchor': 'end' },
+      // At the left, over the quiet baseline, where the line is least likely to cross it.
+      thresholdY !== null && svg('text', { class: 'c-strong c-halo', x: left + 6, y: thresholdY - top < 18 ? thresholdY + 14 : thresholdY - 6 },
         `threshold ${quantity(model.threshold, unit)}`));
   }
 
@@ -338,8 +345,9 @@
     const words = UNITS[unit]?.words ?? unit ?? NA;
     if (model.empty) return { caption: `${label}, ${words}.`, summary: `${label}: no samples were recorded.` };
     const caption = [
-      `${label}, ${words}. ${plural(model.points.length, 'sample', 'samples')}`,
+      `${label}, ${words}. One sample a second`,
       model.missing ? `, ${count(model.missing)} missing and left as gaps.` : '.',
+      model.recorded > model.points.length ? ` Shown from ${count(LEAD_IN_S)} s before injection; the record holds the whole baseline.` : '',
       model.log ? ' The vertical axis is logarithmic, so the stretch near the threshold stays readable.' : '',
     ].join('');
     const summary = [
@@ -373,6 +381,9 @@
     const parts = known.length ? String(text).split(new RegExp(`(${known.join('|')})`)) : [String(text)];
     return el('span', 'event-text', parts.map((part, index) => (index % 2 ? el('code', '', part) : part)));
   }
+
+  // Runbook steps come from Markdown: text between backticks is set as code.
+  const inlineCode = (text) => String(text).split('`').map((part, index) => (index % 2 ? el('code', '', part) : part));
 
   function eventItem(event, origin, alert) {
     const role = ROLES[event.role] ? event.role : 'info';
@@ -437,7 +448,7 @@
 
     slot('events').append(...(run.events ?? []).map((event) => eventItem(event, run.marks?.injected, scenario.expected_alert)));
     slot('checks').append(...(run.checks ?? []).map(checkRow));
-    slot('steps').append(...(scenario.runbook_first_steps ?? []).map((step) => el('li', '', step)));
+    slot('steps').append(...(scenario.runbook_first_steps ?? []).map((step) => el('li', '', inlineCode(step))));
     return sheet;
   }
 

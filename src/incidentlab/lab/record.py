@@ -69,14 +69,21 @@ def environment(spec: slo.Spec, rps: float) -> dict[str, Any]:
     }
 
 
+CODE_PATHS = ("src", "slo", "pyproject.toml", "uv.lock")
+
+
 def commit(root: Path) -> str:
-    """Short hash of the code that ran, marked when the working tree differed from it."""
+    """Short hash of the code that ran, marked when what decides its behaviour differed from that commit.
+
+    Records, the published page and documents change after every drill and do not count.
+    """
 
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
 
     try:
-        return git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain") else "")
+        changed = git("status", "--porcelain", "--", *CODE_PATHS)
+        return git("rev-parse", "--short", "HEAD") + ("-dirty" if changed else "")
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
 
@@ -232,3 +239,61 @@ def publish(document: dict[str, Any], site_dir: Path) -> list[Path]:
     for path, content in targets.items():
         path.write_text(content)
     return list(targets)
+
+
+# --- The README's results table -------------------------------------------------------------------
+
+RESULTS_START = "<!-- results:start (written by `lab publish` from runs/, do not edit) -->"
+RESULTS_END = "<!-- results:end -->"
+_HEALED = {"self": "by itself", "runbook": "after one runbook step"}
+
+
+def _seconds(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1f} s"
+
+
+def _range(spread: dict[str, Any] | None) -> str:
+    return "n/a" if not spread else f"{spread['min']:.1f} to {spread['max']:.1f} s"
+
+
+def results_table(document: dict[str, Any]) -> str:
+    """The recorded runs as a Markdown table. Numbers reach the README only through this function."""
+    rows = [
+        "| Failure | Alert that fired | Noticed | Recovered | Healed | Runs passed | Range over passed runs |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for entry in document["scenarios"]:
+        run, past = entry["run"], entry["history"]
+        if run is None:
+            rows.append(f"| {entry['title']} | `{entry['expected_alert']}` | not recorded yet | | | 0 of 0 | |")
+            continue
+        times = run["durations"]
+        spread = f"noticed {_range(past['detect_s'])}, recovered {_range(past['recover_s'])}"
+        rows.append(
+            f"| [{entry['title']}]({entry['runbook_path']}) | `{entry['expected_alert']}` "
+            f"| {_seconds(times['detect_s'])} | {_seconds(times['recover_s'])} "
+            f"| {_HEALED[entry['healing']]} | {past['passed']} of {past['runs']} | {spread} |"
+        )
+    environment = document["environment"]
+    if environment:
+        rows += [
+            "",
+            f"Latest run of each drill, commit `{document['commit']}`, {environment['machine']}, "
+            f"{environment['load']}. Lab time is compressed {environment['time_compression']:g} to 1: "
+            "these numbers show that the loop closes, not how fast production would be.",
+        ]
+    return "\n".join(rows)
+
+
+def write_results(document: dict[str, Any], readme: Path) -> bool:
+    """Replace the marked block of the README. False when the file or its markers are missing."""
+    try:
+        text = readme.read_text()
+    except FileNotFoundError:
+        return False
+    head, start, rest = text.partition(RESULTS_START)
+    _, end, tail = rest.partition(RESULTS_END)
+    if not start or not end:
+        return False
+    readme.write_text(f"{head}{start}\n{results_table(document)}\n{end}{tail}")
+    return True

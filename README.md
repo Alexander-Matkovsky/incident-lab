@@ -1,0 +1,125 @@
+# Incident Lab
+
+**An alert that has never fired is a guess.** This is a small order service that gets broken on
+purpose, five different ways. Each failure has a command that causes it, the alert that must fire,
+a runbook, and an automatic check that the system noticed and recovered. Every run is recorded, and
+the incident page is drawn from those records and nothing else.
+
+![The incident page: five failures on one time axis](docs/img/incident-page.png)
+
+<!-- results:start (written by `lab publish` from runs/, do not edit) -->
+<!-- results:end -->
+
+## Run it
+
+Needs Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). No containers, and no downloads
+beyond the Python packages.
+
+```bash
+make setup                    # install into .venv
+make up                       # start the service and its platform (Ctrl-C to stop)
+make drill S=stuck-queue      # break it one way, in a fresh lab of its own, and record what happened
+make drills                   # all five, then rebuild the page data
+make page                     # the incident page on http://127.0.0.1:47140
+make test                     # unit tests with the coverage gate
+```
+
+A drill takes about two minutes. It exits 0 when every check passed, 1 when one failed, 2 when it
+could not be carried out.
+
+## What is in it
+
+```mermaid
+flowchart LR
+    load([load generator]) -->|HTTPS| edge
+    subgraph service [The service]
+        edge[edge<br/>TLS, traffic split] --> apiA[api, stable]
+        edge -.->|canary share| apiB[api, new version]
+        apiA --> db[(database<br/>orders + job queue)]
+        apiB --> db
+        worker --> db
+    end
+    subgraph platform [The platform]
+        supervisor[supervisor<br/>probes, memory limit, restarts]
+        monitor[monitor<br/>SLO burn rates, alerts]
+        rollout[rollout<br/>canary steps, auto rollback]
+    end
+    supervisor -. restarts .-> service
+    monitor -. scrapes and probes .-> service
+    rollout -. shifts traffic .-> edge
+    monitor --> events[[events.jsonl]]
+    rollout --> events
+    supervisor --> events
+    events --> drill[drill runner] --> record[[runs/*.json]] --> page[incident page]
+```
+
+- **The service** (`src/incidentlab/`): an API that accepts orders, a worker that fulfils them, and
+  a queue that is a table in the same database, so an order and its job are written in one
+  transaction. Metrics, JSON logs and traces from every process.
+- **The platform** (`src/incidentlab/platform/`): on a laptop, a few small modules play the roles
+  that kubelet, Prometheus with Alertmanager, Argo Rollouts and an ingress with cert-manager play in
+  a cluster. Each one is short enough to read in a sitting.
+- **Objectives as code** (`slo/slos.yaml`): three SLOs and every alert in one file. The lab monitor
+  evaluates it directly, and `lab rules` generates the Prometheus rules for containers and
+  Kubernetes from it. Paging alerts are multi-window burn rates.
+- **The failure lab** (`src/incidentlab/lab/`): the five scenarios, the drill runner, the record
+  format and the runbook commands.
+- **Delivery** (`deploy/`, `.github/workflows/ci.yml`): one container image, Compose with
+  Prometheus, Grafana and Jaeger, Kubernetes manifests with an Argo Rollouts canary, Terraform for
+  a local cluster, and a CI workflow that tests, runs the drills, scans the image and rehearses a
+  bad release on a real cluster.
+
+## The five failures
+
+| Drill | What breaks | What must notice | How it heals |
+|---|---|---|---|
+| `bad-release` | A new version fails half of its writes | The canary analysis of the rollout | Automatic rollback at 20% of traffic |
+| `database-lock` | A migration holds the write lock | `AvailabilityFastBurn`, a burn-rate page | Runbook: end the migration |
+| `stuck-queue` | One poisoned order hangs the worker | `QueueStalled` | Liveness restarts, then the job is dead-lettered after three attempts |
+| `memory-leak` | A release leaks memory on every order | `MemoryNearLimit`, before the first kill | Runbook: roll back |
+| `expiring-certificate` | Renewal fails silently and the certificate runs out | `CertExpiringSoon`, from an outside probe | Runbook: give the renewer its access back |
+
+Runbooks are in [docs/runbooks](docs/runbooks). Each drill also checks one thing specific to its
+failure, for example that no accepted order was lost, or that the alert came before the damage.
+
+Three things the drills made visible:
+
+- A burn-rate page is slow on purpose. With a 99.5% objective and every write failing, the page
+  comes after roughly ten minutes of real time. That is the price of an alert that does not flap,
+  and the database-lock drill shows the number instead of tuning it away.
+- The freshness objective counts jobs when they start. A stuck queue starts nothing, so that
+  objective stays perfect during the outage. `QueueStalled` exists because of that blind spot.
+- A release that leaks memory passes a canary that judges only errors. The drill promotes it, then
+  catches it with the memory alert. Watching memory during the canary is the next step.
+
+## What was run, and what was not
+
+| Part | State |
+|---|---|
+| Service, platform stand-ins, five drills, incident page | Run on one machine. The numbers above are measured. |
+| Unit tests and coverage gate | Run on one machine. |
+| Alert rules for Prometheus | Generated from the spec and checked for drift. Not loaded into a real Prometheus yet. |
+| Container image, Compose stack | Written, and `docker compose config` accepts the file. Not built or started yet. |
+| Kubernetes manifests, Argo Rollouts canary, Terraform | Written and cross-checked by `scripts/validate_deploy.py`. Not applied to a cluster yet. |
+| CI workflow | Written, with action versions pinned to verified commits. It has not run yet. |
+
+Known limits:
+
+- Lab time is compressed 60 to 1 and the lab runs on SQLite. The times prove that the loop closes
+  and in which order things happen. They are not production latency.
+- Where a drill needs a person, a script runs the runbook's own command the moment its condition
+  holds. Time to acknowledge a page is not measured.
+- In Kubernetes the objectives are measured at the API pods, not at the ingress, so requests that
+  never reach a pod are not counted there.
+- The Compose rules leave out `MemoryNearLimit` and `CertExpiringSoon`: nothing in that stack
+  exports a container limit or probes the certificate from outside.
+
+## Reading order
+
+1. [slo/slos.yaml](slo/slos.yaml): what is promised, and when someone gets paged.
+2. [src/incidentlab/lab/scenarios.py](src/incidentlab/lab/scenarios.py): the five failures.
+3. [src/incidentlab/lab/runner.py](src/incidentlab/lab/runner.py): how a drill measures.
+4. [docs/decisions.md](docs/decisions.md): ten decisions and what each one costs.
+5. [docs/design.md](docs/design.md): ports, settings, event and record formats.
+
+Built with AI assistance (Claude Code), under the author's direction.
