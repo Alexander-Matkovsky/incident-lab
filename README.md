@@ -183,3 +183,5 @@ Known limits:
 5. [docs/design.md](docs/design.md): ports, settings, event and record formats.
 
 Built with AI assistance (Claude Code), under the author's direction.
+
+Released under the [MIT License](LICENSE).
