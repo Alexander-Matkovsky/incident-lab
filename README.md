@@ -8,6 +8,15 @@ the incident page is drawn from those records and nothing else.
 ![The incident page: five failures on one time axis](docs/img/incident-page.png)
 
 <!-- results:start (written by `lab publish` from runs/, do not edit) -->
+| Failure | Alert that fired | Noticed | Recovered | Healed | Runs passed | Range over passed runs |
+|---|---|---|---|---|---|---|
+| [Bad release](docs/runbooks/bad-release.md) | `CanaryAnalysisFailed` | 6.3 s | 7.0 s | by itself | 3 of 3 | noticed 6.3 to 6.3 s, recovered 6.5 to 7.0 s |
+| [Database lock](docs/runbooks/database-lock.md) | `AvailabilityFastBurn` | 10.6 s | 11.0 s | after one runbook step | 3 of 3 | noticed 10.6 to 10.7 s, recovered 11.0 to 11.0 s |
+| [Stuck queue](docs/runbooks/stuck-queue.md) | `QueueStalled` | 6.6 s | 17.0 s | by itself | 3 of 3 | noticed 6.6 to 6.6 s, recovered 17.0 to 17.0 s |
+| [Memory leak](docs/runbooks/memory-leak.md) | `MemoryNearLimit` | 33.8 s | 44.0 s | after one runbook step | 3 of 3 | noticed 33.8 to 34.8 s, recovered 44.0 to 44.2 s |
+| [Expiring certificate](docs/runbooks/expiring-certificate.md) | `CertExpiringSoon` | 21.7 s | 22.4 s | after one runbook step | 3 of 3 | noticed 21.7 to 21.7 s, recovered 22.4 to 22.5 s |
+
+Latest run of each drill, commit `dea21ff`, macOS 27.0.1, arm64, 20 requests per second. Lab time is compressed 60 to 1: these numbers show that the loop closes, not how fast production would be.
 <!-- results:end -->
 
 ## Run it

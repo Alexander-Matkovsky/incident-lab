@@ -22,11 +22,13 @@ every write times out after 300 ms and the API answers 503.
 | 502 or 504 from the edge | The API is down or restarting: see `lab status` for restarts |
 | Everything fails, the probe fails too | Nothing answers: [service-unreachable.md](service-unreachable.md) |
 
-## The queue alert pages first
+## The queue alert may page first
 
-`QueueStalled` fires a few seconds before this alert. The worker needs the same write lock to claim
-a job, so the queue stops the moment the lock is taken, while a burn rate needs time to build up.
-Two pages, one cause: when both fire, start here. The queue alert clears by itself once the lock is gone.
+`QueueStalled` can fire as well, and when it does it comes a few seconds before this alert. The
+worker needs the same write lock to claim a job, so a job that was waiting when the lock was taken
+keeps waiting, while a burn rate needs time to build up. Whether a job was waiting at that moment
+is chance: it happened in one of the three recorded drills. Two pages, one cause: when both fire,
+start here. The queue alert clears by itself once the lock is gone.
 
 ## After the fix
 
