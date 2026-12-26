@@ -18,9 +18,15 @@ every write times out after 300 ms and the API answers 503.
 | What you see | Likely cause |
 |---|---|
 | 503 on `POST /orders`, `GET` works, `db_errors_total` rising | Write lock held (this runbook) |
-| 500 from one version only, right after a deploy | Bad release: `lab rollback` |
+| 500 from one version only, right after a deploy | Bad release: [bad-release.md](bad-release.md) |
 | 502 or 504 from the edge | The API is down or restarting: see `lab status` for restarts |
-| Everything fails, the probe fails too | Edge or certificate: [expiring-certificate.md](expiring-certificate.md) |
+| Everything fails, the probe fails too | Nothing answers: [service-unreachable.md](service-unreachable.md) |
+
+## The queue alert pages first
+
+`QueueStalled` fires a few seconds before this alert. The worker needs the same write lock to claim
+a job, so the queue stops the moment the lock is taken, while a burn rate needs time to build up.
+Two pages, one cause: when both fire, start here. The queue alert clears by itself once the lock is gone.
 
 ## After the fix
 
@@ -30,12 +36,20 @@ every write times out after 300 ms and the API answers 503.
 
 ## On PostgreSQL
 
-```sql
--- who is blocked, and by whom
-SELECT pid, pg_blocking_pids(pid) AS blocked_by, state, left(query, 60) AS query
-FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0;
+The service gives up on a lock after 300 ms, so a blocked statement is gone before you can look at
+it. Look for the holder instead: the session with the oldest open transaction that holds a strong
+lock on one of the two tables.
 
--- end the blocker (its transaction rolls back)
+```sql
+SELECT a.pid, now() - a.xact_start AS open_for, a.state, l.mode, c.relname, left(a.query, 60) AS query
+FROM pg_locks l
+JOIN pg_class c ON c.oid = l.relation
+JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE c.relname IN ('orders', 'jobs') AND l.granted
+  AND l.mode IN ('AccessExclusiveLock', 'ExclusiveLock', 'ShareRowExclusiveLock', 'ShareLock')
+ORDER BY a.xact_start;
+
+-- end the holder (its transaction rolls back)
 SELECT pg_terminate_backend(<pid>);
 ```
 

@@ -108,6 +108,9 @@ class Scenario:
     # The scripted operator acts as soon as the alert has fired and this holds.
     respond_ready: Callable[[Sequence[Event]], bool] = _alert_fired
     expected_failed_orders: int = 0
+    # Alerts that are known to fire alongside the expected one, and why is in the runbook. Any
+    # other alert in a drill fails it: an alert nobody can explain is a finding.
+    also_fires: tuple[str, ...] = ()
     extra_checks: Callable[[Observed], list[Check]] = _no_extra_checks
 
     @property
@@ -137,7 +140,7 @@ def threshold_for(spec: slo.Spec, alert_name: str | None) -> float | None:
 
 
 def _deploy_bad_release(context: Context) -> None:
-    rollout.deploy(context.client, BAD_VERSION, faults.ERROR_BURST)
+    rollout.deploy(context.client, BAD_VERSION, context.layout.rollout_file, faults.ERROR_BURST)
 
 
 def _rolled_back(event: Event) -> bool:
@@ -254,13 +257,20 @@ def _stuck_queue_checks(observed: Observed) -> list[Check]:
 
 
 def _deploy_leaking_release(context: Context) -> None:
-    outcome = rollout.deploy(context.client, LEAKY_VERSION, faults.LEAK)
+    outcome = rollout.deploy(context.client, LEAKY_VERSION, context.layout.rollout_file, faults.LEAK)
     if not outcome.promoted:
         raise DrillError(f"the leaking release was not promoted: {outcome.reason}")
 
 
 def _roll_back(context: Context) -> None:
-    rollout.rollback(context.client)
+    rollout.rollback(context.client, context.layout.rollout_file)
+
+
+# A one second sample that ends up to this long after a kill can still hold the requests it cut off.
+KILL_AFTERMATH_SECONDS = 2.5
+# What one kill may cost. At 20 requests a second, each answered in a few milliseconds, only a
+# handful can be inside the process at the instant it dies.
+MAX_LOST_PER_KILL = 5
 
 
 def _killed_for_memory(event: Event) -> bool:
@@ -281,7 +291,26 @@ def _memory_leak_checks(observed: Observed) -> list[Check]:
     kills = [event["ts"] for event in observed.events if _killed_for_memory(event)]
     warned = detected is not None and bool(kills) and detected < kills[0]
     lead = f"{kills[0] - detected:.1f} s before the first kill" if warned else "no warning before the first kill"
-    return [Check("The alert came before the first kill", warned, lead, "before")]
+    # A kill costs the requests the process was answering at that moment: the edge cannot send a
+    # write a second time without knowing whether the first one was stored. Any other failed request
+    # would mean something else broke.
+    lost = [sample for sample in observed.samples if sample["failed"]]
+    stray = sum(
+        sample["failed"]
+        for sample in lost
+        if not any(0 <= sample["ts"] - kill <= KILL_AFTERMATH_SECONDS for kill in kills)
+    )
+    total = sum(sample["failed"] for sample in lost)
+    allowed = MAX_LOST_PER_KILL * len(kills)
+    return [
+        Check("The alert came before the first kill", warned, lead, "before"),
+        Check(
+            "Only requests in flight at a kill failed",
+            stray == 0 and total <= allowed,
+            f"{total} failed over {len(kills)} kill{'' if len(kills) == 1 else 's'}, {stray} of them away from a kill",
+            f"at most {MAX_LOST_PER_KILL} per kill, 0 away from a kill",
+        ),
+    ]
 
 
 # --- expiring certificate -------------------------------------------------------------------------
@@ -320,13 +349,19 @@ def _above_threshold(series: str) -> Callable[[Sample, float | None], bool]:
 def _certificate_checks(observed: Observed) -> list[Check]:
     remaining = [s["cert_remaining_s"] for s in observed.samples if s["cert_remaining_s"] is not None]
     lowest = min(remaining, default=0.0)
-    untouched = observed.impact.failed == 0 and lowest > 0
+    # Two views of the same thing. The load generator opens a new connection for every request, so
+    # each one is a fresh TLS handshake against whatever certificate the edge serves at that moment.
+    # The monitor's probe does the same once a second from outside.
+    probes = [s["probe_ok"] for s in observed.samples if s.get("probe_ok") is not None]
+    refused = sum(1 for ok in probes if ok < 1)
+    untouched = observed.impact.requests > 0 and observed.impact.failed == 0 and bool(probes) and refused == 0
     return [
         Check(
             "No customer saw an invalid certificate",
-            untouched,
-            f"{observed.impact.failed} failed requests, lowest validity {lowest:.0f} s",
-            "0 failed requests, validity above 0 s",
+            untouched and lowest > 0,
+            f"{observed.impact.failed} of {observed.impact.requests} handshakes failed, "
+            f"{refused} of {len(probes)} probes failed, lowest validity {lowest:.0f} s",
+            "0 failed handshakes, 0 failed probes, validity above 0 s",
         )
     ]
 
@@ -368,6 +403,8 @@ SCENARIOS: tuple[Scenario, ...] = (
         recover_budget_s=45,
         respond_text="Runbook step: found the migration that holds the lock and ended it",
         respond=_end_blocking_migration,
+        # The worker cannot claim jobs while the lock is held, so the queue alert fires too, and first.
+        also_fires=("QueueStalled",),
         extra_checks=_database_lock_checks,
     ),
     Scenario(
@@ -387,6 +424,8 @@ SCENARIOS: tuple[Scenario, ...] = (
         recover_budget_s=60,
         boot_overrides={"worker": {"LAB_FAULTS": faults.POISON_HANG}},
         expected_failed_orders=1,
+        # Jobs behind the poison one wait longer than 2 s, which is exactly what the freshness objective counts.
+        also_fires=("FreshnessFastBurn",),
         extra_checks=_stuck_queue_checks,
     ),
     Scenario(
@@ -405,6 +444,9 @@ SCENARIOS: tuple[Scenario, ...] = (
         healthy=_old_version_with_room,
         detect_budget_s=90,
         recover_budget_s=150,
+        # The lab runs one API process. When it is killed nothing answers until it is back, and on
+        # a busy machine that can outlast the two seconds the outage alert waits.
+        also_fires=("ServiceUnreachable",),
         respond_text="Runbook step: rolled back to the previous version",
         respond=_roll_back,
         respond_ready=_seen_a_memory_kill,
@@ -415,7 +457,8 @@ SCENARIOS: tuple[Scenario, ...] = (
         title="Expiring certificate",
         what_breaks="The edge certificate is about to expire and renewal fails without anyone noticing.",
         mechanism=f"The certificate is swapped for one with {AGED_CERT_VALID_SECONDS:.0f} seconds left, "
-        "and the renewer loses access to the CA key.",
+        "and the renewer loses access to the CA key. The alert threshold is 25 seconds, so the time to "
+        "notice is set by those two numbers. The drill shows the order of events, not a speed.",
         healing="runbook",
         expected_alert="CertExpiringSoon",
         protects="availability",

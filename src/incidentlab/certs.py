@@ -72,6 +72,9 @@ def _key_usage(signs_certificates: bool) -> x509.KeyUsage:
     )
 
 
+CA_VALID_SECONDS = 10 * 365 * 86400.0  # far longer than any certificate it signs
+
+
 def create_ca(tls_dir: Path, now: float) -> None:
     key = ec.generate_private_key(ec.SECP256R1())
     name = _name("Incident Lab CA")
@@ -82,7 +85,7 @@ def create_ca(tls_dir: Path, now: float) -> None:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(_utc(now - 60))
-        .not_valid_after(_utc(now + 30 * 86400))
+        .not_valid_after(_utc(now + CA_VALID_SECONDS))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
         .add_extension(_key_usage(signs_certificates=True), critical=True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
@@ -105,7 +108,10 @@ def issue(tls_dir: Path, now: float, valid_for: float, already_used: float = 0.0
     ca_key = serialization.load_pem_private_key((tls_dir / CA_KEY).read_bytes(), password=None)
     ca_certificate = x509.load_pem_x509_certificate((tls_dir / CA_CERT).read_bytes())
     key = ec.generate_private_key(ec.SECP256R1())
-    info = CertInfo(not_before=now - already_used - 5, not_after=now + valid_for)
+    # Never valid for longer than the CA that signs it: past that point clients reject the chain
+    # while the certificate itself still reports time left.
+    ca_ends = ca_certificate.not_valid_after_utc.timestamp()
+    info = CertInfo(not_before=now - already_used - 5, not_after=min(now + valid_for, ca_ends))
     certificate = (
         x509.CertificateBuilder()
         .subject_name(_name("localhost"))

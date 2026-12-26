@@ -25,6 +25,16 @@ The canary analysis judges the error ratio, and a leaking version answers correc
 killed. A canary would have to run for long enough, and watch memory, to catch this. That check is
 not in the rollout today; it is the first follow-up this drill suggests.
 
+## What this alert cannot see
+
+The alert waits two minutes above 80% before it fires. A leak that goes from 80% to the limit
+faster than that kills the process first, the usage drops, and the alert never fires. Nothing here
+alerts on restarts themselves yet. Until it does, a rising restart count for the reason `memory` is
+something a person has to notice.
+
+In the lab one API process serves everything, so each kill is a second or two in which nothing
+answers, and `ServiceUnreachable` may fire with it. In Kubernetes the other replicas keep answering.
+
 ## On Kubernetes
 
 ```bash

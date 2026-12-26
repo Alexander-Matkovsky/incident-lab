@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import random
@@ -65,10 +66,16 @@ class Routing:
 
     upstreams: dict[str, str]
     weights: dict[str, int] = field(default_factory=dict)
+    # Where the split is written down. Without it a restarted edge would go back to its starting
+    # weights, and after a promotion those point at a slot that no longer runs.
+    saved: Path | None = None
 
     def __post_init__(self) -> None:
         if not self.upstreams:
             raise ValueError("at least one upstream is required")
+        remembered = self._remembered()
+        if remembered:
+            self.weights = remembered
         if not self.weights:
             first = next(iter(self.upstreams))
             self.weights = {name: (100 if name == first else 0) for name in self.upstreams}
@@ -86,6 +93,31 @@ class Routing:
         self.weights = merged
         for name, value in merged.items():
             WEIGHT.labels(name).set(value)
+        if self.saved is not None:
+            scratch = self.saved.with_suffix(".tmp")
+            scratch.write_text(json.dumps(merged))
+            scratch.replace(self.saved)
+
+    def _remembered(self) -> dict[str, int]:
+        if self.saved is None:
+            return {}
+        try:
+            found = json.loads(self.saved.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            log.warning("ignoring the saved traffic split in %s: %s", self.saved.name, error)
+            return {}
+        usable = (
+            isinstance(found, dict)
+            and not set(found) - set(self.upstreams)
+            and all(type(value) is int and value >= 0 for value in found.values())
+            and sum(found.values()) > 0
+        )
+        if not usable:
+            log.warning("ignoring the saved traffic split in %s: it does not fit these upstreams", self.saved.name)
+            return {}
+        return found
 
     def pick(self, rng: random.Random | None = None) -> str:
         names = [name for name, weight in self.weights.items() if weight > 0]
@@ -122,8 +154,13 @@ def create_apps(routing: Routing, client: httpx.AsyncClient, tracer: Tracer) -> 
                         response = JSONResponse({"detail": "upstream unreachable"}, status_code=502)
                         break
                     await asyncio.sleep(RETRY_PAUSE_SECONDS)
-                except httpx.HTTPError:
+                except httpx.TimeoutException:
                     response = JSONResponse({"detail": "upstream did not answer in time"}, status_code=504)
+                    break
+                except httpx.HTTPError:
+                    # The upstream took the request and then went away, for example because it was
+                    # killed. Not retried: a write may or may not have been stored.
+                    response = JSONResponse({"detail": "upstream closed the connection"}, status_code=502)
                     break
             code = response.status_code
             span.set_attribute("edge.upstream", upstream)
@@ -233,7 +270,7 @@ async def serve(env: Mapping[str, str]) -> None:
 
     upstreams = config.parse_pairs(env.get("EDGE_UPSTREAMS", "api=http://127.0.0.1:8000"))
     weights = {name: int(value) for name, value in config.parse_pairs(env.get("EDGE_WEIGHTS", "")).items()}
-    routing = Routing(upstreams, weights)
+    routing = Routing(upstreams, weights, saved=tls_dir / config.EDGE_WEIGHTS_FILE)
 
     async with httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT_SECONDS) as client:
         public_app, admin_app = create_apps(routing, client, telemetry.tracer("edge", settings.version))

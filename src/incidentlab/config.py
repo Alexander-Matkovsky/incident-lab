@@ -7,6 +7,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+# The edge writes its traffic split here, inside its TLS directory: the one place it may write.
+EDGE_WEIGHTS_FILE = "weights.json"
+
 KNOWN_FAULTS = frozenset({"error-burst", "leak", "poison-hang"})
 
 

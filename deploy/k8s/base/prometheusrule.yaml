@@ -117,9 +117,18 @@ spec:
         runbook: docs/runbooks/stuck-queue.md
   - name: incident-lab-symptoms
     rules:
-    - alert: QueueStalled
-      expr: queue_oldest_age_seconds > 300
+    - alert: ServiceUnreachable
+      expr: (sum(kube_pod_status_ready{namespace="incident-lab", pod=~"api-.*", condition="true"}) or vector(0)) < 1
       for: 2m
+      labels:
+        severity: page
+        slo: availability
+      annotations:
+        summary: Nothing answers from outside. Burn-rate alerts cannot see this, because no request is being counted.
+        runbook: docs/runbooks/service-unreachable.md
+    - alert: QueueStalled
+      expr: queue_oldest_age_seconds > 75
+      for: 30s
       labels:
         severity: page
         slo: freshness

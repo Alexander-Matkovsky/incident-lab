@@ -94,8 +94,12 @@ class Worker:
             span.set_attribute("job.attempt", job.attempts)
             try:
                 total = self.handler(job.items, self.settings.faults)
-                self.store.complete(job.id, total, self.clock())
-                JOBS.labels("done").inc()
+                if self.store.complete(job.id, job.attempts, total, self.clock()):
+                    JOBS.labels("done").inc()
+                else:
+                    # Slower than the lease: another worker has the job now and its result will count.
+                    JOBS.labels("superseded").inc()
+                    log.warning("job %s finished after its lease ran out, result dropped", job.id)
             except SQLAlchemyError as error:
                 # The lease will run out and the job will be claimed again. Nothing is lost.
                 DB_ERRORS.inc()
@@ -110,11 +114,11 @@ class Worker:
 
     def _give_back(self, job_id: int, attempts: int, error: Exception) -> None:
         try:
-            status = self.store.retry(job_id, repr(error)[:200], self.clock(), backoff_seconds(attempts))
+            status = self.store.retry(job_id, attempts, repr(error)[:200], self.clock(), backoff_seconds(attempts))
         except SQLAlchemyError:
             DB_ERRORS.inc()
             return
-        JOBS.labels("dead" if status == "dead" else "retried").inc()
+        JOBS.labels({"dead": "dead", "unknown": "superseded"}.get(status, "retried")).inc()
 
     def run_forever(self, stop: threading.Event) -> None:
         while not stop.is_set():

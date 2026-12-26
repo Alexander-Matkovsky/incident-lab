@@ -105,6 +105,11 @@ def build(
         return None if marks[name] is None or injected is None else round(marks[name] - injected, 2)
 
     samples = measured.samples
+    injected_at = measured.marks["injected"] or start
+    other_alerts = sorted(
+        {e["alert"] for e in measured.events if e["ts"] >= injected_at and e.get("state") == "firing"}
+        - {scenario.expected_alert}
+    )
     return {
         "schema": SCHEMA,
         "run_id": run_id,
@@ -127,6 +132,8 @@ def build(
             "slow": measured.impact.slow,
             "window_s": round(measured.impact_window_s, 1),
         },
+        "orders": dict(sorted(measured.orders.items())),
+        "other_alerts": other_alerts,
         "events": [
             {"t": round(event["ts"] - start, 2), **{key: _public(event[key]) for key in EVENT_FIELDS if key in event}}
             for event in measured.events
@@ -142,6 +149,26 @@ def build(
             "threshold": threshold,
         },
         "checks": [asdict(check) for check in checks],
+    }
+
+
+def aborted(
+    scenario: Scenario, run_id: str, started_at: float, reason: str, environment: dict[str, Any], commit: str
+) -> dict[str, Any]:
+    """The record of a drill that could not be carried out to the end.
+
+    It has nothing to show, but it happened. Without a record, "3 of 3 passed" could hide a
+    fourth attempt that fell over.
+    """
+    return {
+        "schema": SCHEMA,
+        "run_id": run_id,
+        "scenario": scenario.id,
+        "started_at": _iso(started_at),
+        "passed": False,
+        "aborted": _public(reason),
+        "commit": commit,
+        "environment": environment,
     }
 
 
@@ -168,7 +195,10 @@ def _spread(values: Sequence[float]) -> dict[str, float] | None:
 
 
 def history(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Summary over every recorded run of a scenario. Failed runs count as runs; their times do not enter the spread."""
+    """Summary over every recorded run of a scenario.
+
+    Failed and aborted runs count as runs. Their times do not enter the spread.
+    """
 
     def times(name: str) -> list[float]:
         return [r["durations"][name] for r in records if r["passed"] and r["durations"][name] is not None]
@@ -176,6 +206,7 @@ def history(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {
         "runs": len(records),
         "passed": sum(1 for r in records if r["passed"]),
+        "aborted": sum(1 for r in records if r.get("aborted")),
         "detect_s": _spread(times("detect_s")),
         "recover_s": _spread(times("recover_s")),
     }
@@ -213,14 +244,17 @@ def bundle(runs_dir: Path, scenarios: Sequence[Scenario], spec: slo.Spec, root: 
     latest: dict[str, Any] | None = None
     for scenario in scenarios:
         records = recorded.get(scenario.id, [])
-        run = records[-1] if records else None
+        # An aborted drill has no timeline to draw. It still counts in the history beside the run.
+        complete = [r for r in records if not r.get("aborted")]
+        run = complete[-1] if complete else None
         if run and (latest is None or run["run_id"] > latest["run_id"]):
             latest = run
         entries.append({**describe(scenario, root), "history": history(records), "run": run})
     return {
         "schema": SCHEMA,
         "generated_at": _iso(now),
-        "commit": latest["commit"] if latest else commit(root),
+        # Every commit a shown run came from. One hash when the drills ran together, as they should.
+        "commit": ", ".join(sorted({entry["run"]["commit"] for entry in entries if entry["run"]})) or commit(root),
         "environment": latest["environment"] if latest else None,
         "slos": [
             {"name": objective.name, "objective": objective.objective, "description": objective.description}

@@ -62,8 +62,14 @@ class Load:
     ) -> None:
         self.rps = rps
         self.slow_ms = slow_ms
+        # A new connection for every request, like so many separate customers. A client that keeps
+        # its connections open never does a second TLS handshake, and would not notice a certificate
+        # that expired or an edge that went away and came back.
         self._client = httpx.Client(
-            base_url=base_url, verify=ssl.create_default_context(cafile=ca_path), timeout=timeout
+            base_url=base_url,
+            verify=ssl.create_default_context(cafile=ca_path),
+            timeout=timeout,
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
         self._pool = ThreadPoolExecutor(max_workers=max_in_flight, thread_name_prefix="load")
         self._free = threading.BoundedSemaphore(max_in_flight)
@@ -72,6 +78,7 @@ class Load:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_order_id: str | None = None
+        self._accepted: list[str] = []
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="load", daemon=True)
@@ -110,18 +117,26 @@ class Load:
         started = time.perf_counter()
         ok = False
         try:
+            # Only the answer a correct service gives counts as success: 202 for a valid order,
+            # 200 for reading back an order that was accepted. A 4xx here is the service's fault.
             if number % 2 == 0 or self._last_order_id is None:
                 response = self._client.post("/orders", json=ORDER)
-                if response.status_code == 202:
-                    self._last_order_id = response.json()["id"]
+                ok = response.status_code == 202 and self._note_accepted(response)
             else:
                 response = self._client.get(f"/orders/{self._last_order_id}")
-            ok = response.status_code < 500
-        except httpx.HTTPError:
+                ok = response.status_code == 200
+        except Exception:
             ok = False
         finally:
             self._free.release()
         self._record(ok, (time.perf_counter() - started) * 1000)
+
+    def _note_accepted(self, response: httpx.Response) -> bool:
+        order_id = response.json()["id"]
+        with self._lock:
+            self._accepted.append(order_id)
+        self._last_order_id = order_id
+        return True
 
     def _record(self, ok: bool, latency_ms: float) -> None:
         with self._lock:
@@ -129,7 +144,15 @@ class Load:
 
     def order(self, items: list[dict[str, Any]]) -> httpx.Response:
         """Send one specific order outside the steady stream. A drill uses it to send the order that breaks things."""
-        return self._client.post("/orders", json={"customer": "drill", "items": items})
+        response = self._client.post("/orders", json={"customer": "drill", "items": items})
+        if response.status_code == 202:
+            self._note_accepted(response)
+        return response
+
+    def accepted(self) -> list[str]:
+        """The id of every order the service said it had accepted. Each one must end up fulfilled or dead-lettered."""
+        with self._lock:
+            return list(self._accepted)
 
     def between(self, start: float, end: float) -> list[Result]:
         with self._lock:

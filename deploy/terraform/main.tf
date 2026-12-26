@@ -89,8 +89,11 @@ resource "helm_release" "cert_manager" {
   values = [yamlencode({
     # The chart does not install its own CRDs unless asked.
     crds = { enabled = true }
-    # The CertExpiringSoon alert reads certmanager_certificate_expiration_timestamp_seconds.
-    prometheus = { servicemonitor = { enabled = true } }
+    # The CertExpiringSoon alert reads certmanager_certificate_expiration_timestamp_seconds and
+    # selects on the certificate's own `namespace` label. Without honorLabels Prometheus keeps the
+    # scrape target's namespace (cert-manager) and renames the certificate's to `exported_namespace`,
+    # and the alert would match nothing.
+    prometheus = { servicemonitor = { enabled = true, honorLabels = true } }
   })]
 
   # A ServiceMonitor needs the Prometheus Operator's CRDs to exist first.

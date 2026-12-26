@@ -60,17 +60,36 @@ burn_alerts:
 #
 # `kubernetes_expr` is the whole expression of an alert in Kubernetes, where the platform provides
 # the signal (cAdvisor, kube-state-metrics, cert-manager). Such an alert is left out of the Compose
-# rules, because Compose has no source for it at all.
+# rules, because Compose has no source for it at all, unless it also has a `compose_expr`.
 alerts:
+  # With no traffic there is no error rate, so a total outage burns no budget and the burn alerts
+  # stay silent. This one asks the only question that still has an answer: can anyone get in?
+  - name: ServiceUnreachable
+    severity: page
+    protects: availability
+    summary: Nothing answers from outside. Burn-rate alerts cannot see this, because no request is being counted.
+    metric: probe_success
+    op: "<"
+    value: 1
+    for: 2m
+    runbook: docs/runbooks/service-unreachable.md
+    compose_expr: up{job="edge"} == 0
+    kubernetes_expr: >-
+      (sum(kube_pod_status_ready{namespace="incident-lab", pod=~"api-.*", condition="true"}) or vector(0)) < 1
+
+  # The worker's own timers (lease, stall detection) run 15 times faster in the lab, so this
+  # threshold does too: 75 s there is 5 s here. A hung job is dead-lettered after three leases,
+  # about four minutes in production. The alert has to come well before that, or the drill would
+  # rehearse a page that production never sends.
   - name: QueueStalled
     severity: page
     protects: freshness
     summary: The oldest waiting job has been waiting too long. No job is being started.
     metric: queue_oldest_age_seconds
     op: ">"
-    value: 300
+    value: 75
     lab_value: 5
-    for: 2m
+    for: 30s
     runbook: docs/runbooks/stuck-queue.md
 
   - name: MemoryNearLimit

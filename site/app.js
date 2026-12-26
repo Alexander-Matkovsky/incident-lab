@@ -372,7 +372,8 @@
     if (!isNum(history?.runs) || history.runs <= 1) return '';
     const spread = (verb, stats) => (isNum(stats?.min) && isNum(stats?.max)
       ? ` ${verb} in ${tenths(stats.min)} to ${seconds(stats.max)} (median ${seconds(stats.median)}).` : '');
-    return `${count(history.runs)} recorded runs, ${count(history.passed)} passed.${spread('Noticed', history.detect_s)}${spread('Recovered', history.recover_s)}`;
+    const aborted = history.aborted ? `, ${count(history.aborted)} could not be carried out` : '';
+    return `${count(history.runs)} recorded runs, ${count(history.passed)} passed${aborted}.${spread('Noticed', history.detect_s)}${spread('Recovered', history.recover_s)}`;
   }
 
   // Alert names inside event text are set in monospace, like everywhere else on the page.
@@ -401,11 +402,17 @@
     const [role, word] = { true: ['recover', 'Pass'], false: ['symptom', 'Fail'] }[check.passed] ?? ['info', NA];
     const name = el('th', '', check.name ?? NA);
     name.scope = 'row';
+    // The labels are shown by the narrow layout, where the column headings are gone.
+    const cell = (label, text) => {
+      const node = el('td', 'num', text ?? NA);
+      node.dataset.label = label;
+      return node;
+    };
     return el('tr', '',
       el('td', 'check-result', marker(role), word),
       name,
-      el('td', 'num', check.observed ?? NA),
-      el('td', 'num', check.limit ?? NA));
+      cell('Observed', check.observed),
+      cell('Limit', check.limit));
   }
 
   function renderSheet(template, scenario, index, slos) {

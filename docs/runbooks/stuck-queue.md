@@ -26,7 +26,21 @@ If the queue is still stuck after that, the cause is not one bad job: check the 
 ## To unblock by hand
 
 There is deliberately no command that deletes a job. If the job must go before its third attempt,
-scale the worker to zero, mark the job dead in the `jobs` table, and scale up again.
+scale the worker to zero, dead-letter the job and fail its order in one transaction, and scale up
+again. Both rows, or the order stays "queued" forever:
+
+```sql
+BEGIN;
+UPDATE jobs SET status = 'dead', leased_until = NULL, last_error = 'dead-lettered by hand'
+WHERE id = <job id> RETURNING order_id;
+UPDATE orders SET status = 'failed' WHERE id = '<that order_id>';
+COMMIT;
+```
+
+## If `AvailabilityFastBurn` is firing too
+
+Then the queue is not the problem. The worker cannot claim jobs because the database refuses
+writes: go to [database-lock.md](database-lock.md).
 
 ## A second alert arrives late
 

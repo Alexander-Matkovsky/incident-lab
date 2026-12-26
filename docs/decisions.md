@@ -34,8 +34,10 @@ second system to run, no dual write, and "was any order lost?" is one SQL query 
 
 **Decision.** `slo/slos.yaml` defines three objectives and every alert. `lab rules` generates the
 Prometheus rules for containers and Kubernetes from it, and the lab monitor evaluates the same file.
-CI fails when the generated files are stale. Paging alerts are multi-window, multi-burn-rate
-(14.4 times over 1 h and 5 min, 6 times over 6 h and 30 min).
+CI fails when the generated files are stale. The alerts on the objectives are multi-window,
+multi-burn-rate (14.4 times over 1 h and 5 min as a page, 6 times over 6 h and 30 min as a ticket).
+Three threshold pages cover what a ratio cannot see: `QueueStalled`, `CertExpiringSoon` and
+`ServiceUnreachable`. A total outage has no traffic, so it burns no budget at all.
 
 **Cost.** Burn-rate alerts are slow on purpose. With a 99.5% objective and half of all requests
 failing, the page comes after about nine minutes. The database-lock drill shows that number honestly
@@ -45,8 +47,10 @@ instead of tuning it away.
 
 **Situation.** A one hour alert window cannot be rehearsed in a two minute drill.
 
-**Decision.** The lab monitor divides every window and hold time by `time_compression: 60`. Leases,
-liveness and certificate lifetimes are shortened in the same spirit in `platform/stack.py`.
+**Decision.** The lab monitor divides every window and hold time by `time_compression: 60`. The
+service's own timers (job lease, stall detection) run 15 times faster in `platform/stack.py`, and
+the queue alert's lab threshold is scaled by the same 15, so the alert and the self-healing it
+watches keep their production order: the page comes before the job is dead-lettered.
 
 **Cost.** The recorded times are lab times. They show that the loop closes and in which order things
 happen; they are not a promise about production latency. Every record carries the compression factor.
@@ -104,6 +108,20 @@ the moment its condition holds.
 **Cost.** For the three failures that need a person, "time to recover" is the machine part only:
 detection plus the time the fix takes to work. Time to acknowledge a page is not measured, and the
 page says so.
+
+## 11. A rollback only goes to a version that was promoted
+
+**Situation.** The first rollback picked "the other slot". After an automatic rollback the other
+slot is the release that was just rejected, so the escape hatch could send all traffic to the bug.
+A review caught it; no drill had.
+
+**Decision.** The rollout writes down what it promoted, what that replaced, and what it is in the
+middle of. `lab rollback` reads that file. During an unfinished rollout it removes the canary.
+Otherwise it restarts the replaced version with the settings it was promoted with. With nothing
+to go back to it refuses and changes nothing. A deploy refuses to start while another is unfinished,
+and the edge writes its traffic split to disk so a restart does not undo a promotion.
+
+**Cost.** One more small file of state, and one level of history: there is no "two versions back".
 
 ## Left out on purpose
 

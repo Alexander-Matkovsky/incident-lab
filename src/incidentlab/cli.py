@@ -26,7 +26,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from incidentlab import certs
+from sqlalchemy.engine import make_url
+
+from incidentlab import certs, config
 from incidentlab.lab import record, runbook, runner, scenarios
 from incidentlab.lab.load import Load
 from incidentlab.platform import rollout, slo, supervisor
@@ -68,10 +70,12 @@ def cmd_up(_args: argparse.Namespace) -> int:
 
 
 def cmd_migrate(_args: argparse.Namespace) -> int:
-    layout = _layout()
-    layout.state_dir.mkdir(parents=True, exist_ok=True)
-    Store(layout.database_url).create_schema()
-    _say(f"Schema is in place in {layout.database_url}")
+    # The database the service itself would use: DATABASE_URL when set, else the lab's SQLite file.
+    url = make_url(config.load("migrate").database_url)
+    if url.get_backend_name() == "sqlite" and url.database:
+        Path(url.database).parent.mkdir(parents=True, exist_ok=True)
+    Store(url.render_as_string(hide_password=False)).create_schema()
+    _say(f"Schema is in place in {url.render_as_string(hide_password=True)}")
     return 0
 
 
@@ -108,14 +112,22 @@ def cmd_load(args: argparse.Namespace) -> int:
 
 def cmd_deploy(args: argparse.Namespace) -> int:
     _lab_events()
-    outcome = rollout.deploy(_client(), args.version, args.faults)
+    try:
+        outcome = rollout.deploy(_client(), args.version, _layout().rollout_file, args.faults)
+    except rollout.RolloutError as error:
+        _say(str(error))
+        return 2
     _say(f"{'Promoted' if outcome.promoted else 'Rolled back'}: {outcome.reason}. Live version: {outcome.version}")
     return 0 if outcome.promoted else 1
 
 
 def cmd_rollback(_args: argparse.Namespace) -> int:
     _lab_events()
-    outcome = rollout.rollback(_client())
+    try:
+        outcome = rollout.rollback(_client(), _layout().rollout_file)
+    except rollout.RolloutError as error:
+        _say(str(error))
+        return 2
     _say(f"Live version: {outcome.version} ({outcome.reason})")
     return 0
 

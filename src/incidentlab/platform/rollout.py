@@ -7,13 +7,19 @@ stopped. Nobody has to be awake for that.
 
 There are two API slots, `a` and `b`. One is live; a deploy starts the other, shifts traffic to it
 step by step, and on success stops the old one, so the slots swap roles on every release.
+
+The rollout writes down what it has promoted and what it is in the middle of (`rollout.json`).
+`rollback` reads that file and never guesses from traffic weights: a stopped slot still remembers
+the last version it ran, and that may be the release that was just rejected.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import Any, Protocol
 
 from incidentlab import events
@@ -45,6 +51,30 @@ class Outcome:
     reason: str
 
 
+@dataclass(frozen=True)
+class Release:
+    """One version in one slot, with everything needed to start it again exactly as it was."""
+
+    slot: str
+    version: str
+    faults: str = ""
+
+    @property
+    def env(self) -> dict[str, str]:
+        return {"APP_VERSION": self.version, "LAB_FAULTS": self.faults}
+
+
+@dataclass(frozen=True)
+class State:
+    live: Release  # promoted, takes all traffic outside a rollout
+    previous: Release | None = None  # what `live` replaced: the only thing a rollback may return to
+    canary: Release | None = None  # a rollout that has started and has not finished
+
+
+class RolloutError(RuntimeError):
+    """The request cannot be carried out safely. Nothing was changed."""
+
+
 class Lab(Protocol):
     def status(self) -> dict[str, Any]: ...
     def process(self, name: str, action: str, env: Mapping[str, str] | None = None) -> dict[str, Any]: ...
@@ -74,82 +104,132 @@ def other_slot(slot: str) -> str:
     return SLOTS[1 - SLOTS.index(slot)]
 
 
+def load_state(lab: Lab, state_file: Path) -> State:
+    """What the rollout wrote down, or for a lab that has never deployed: the slot that has the traffic."""
+    try:
+        raw = json.loads(state_file.read_text())
+    except FileNotFoundError:
+        slot = live_slot(lab.weights())
+        running = lab.status()[slot_process(slot)]
+        return State(live=Release(slot, running["version"], running.get("faults", "")))
+    return State(**{name: Release(**value) if value else None for name, value in raw.items()})
+
+
+def save_state(state: State, state_file: Path) -> None:
+    scratch = state_file.with_suffix(".tmp")
+    scratch.write_text(json.dumps(asdict(state), indent=2) + "\n")
+    scratch.replace(state_file)  # atomic: a crash leaves the old state or the new one, never half
+
+
 def deploy(
-    lab: Lab, version: str, faults: str = "", plan: Plan | None = None, sleep: Callable[[float], None] = time.sleep
+    lab: Lab,
+    version: str,
+    state_file: Path,
+    faults: str = "",
+    plan: Plan | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Outcome:
     plan = plan or Plan()
-    old = live_slot(lab.weights())
-    new = other_slot(old)
-    old_version = lab.status()[slot_process(old)]["version"]
-    events.emit("rollout", "deploy", f"Deploying {version} next to {old_version}", version=version)
-    lab.process(slot_process(new), "restart", {"APP_VERSION": version, "LAB_FAULTS": faults})
+    state = load_state(lab, state_file)
+    if state.canary is not None:
+        raise RolloutError(
+            f"a rollout of {state.canary.version} did not finish. Run `lab rollback` to clear it, then deploy again"
+        )
+    old = state.live
+    new = Release(other_slot(old.slot), version, faults)
+    save_state(replace(state, canary=new), state_file)
+    events.emit("rollout", "deploy", f"Deploying {version} next to {old.version}", version=version)
     try:
-        lab.wait_ready([slot_process(new)], plan.ready_timeout_seconds)
-    except TimeoutError:
-        return _abort(lab, old, new, version, old_version, "the new version never became ready")
+        lab.process(slot_process(new.slot), "restart", new.env)
+        try:
+            lab.wait_ready([slot_process(new.slot)], plan.ready_timeout_seconds)
+        except TimeoutError:
+            return _abort(lab, state, new, state_file, "the new version never became ready")
 
-    for share in plan.steps:
-        lab.set_weights({old: 100 - share, new: share})
-        events.emit("rollout", "step", f"{version} receives {share}% of traffic", share=share)
-        before = lab.edge_counts(new)
-        sleep(plan.interval_seconds)
-        verdict = analyse(before, lab.edge_counts(new), plan)
-        if verdict.error_ratio is None:
-            # Quiet moment: look once more over a window twice as long before giving up.
+        for share in plan.steps:
+            lab.set_weights({old.slot: 100 - share, new.slot: share})
+            events.emit("rollout", "step", f"{version} receives {share}% of traffic", share=share)
+            before = lab.edge_counts(new.slot)
             sleep(plan.interval_seconds)
-            verdict = analyse(before, lab.edge_counts(new), plan)
-        if not verdict.passed:
-            return _abort(lab, old, new, version, old_version, verdict.reason)
-        events.emit("rollout", "analysis", f"Step at {share}% passed: {verdict.reason}", share=share)
+            verdict = analyse(before, lab.edge_counts(new.slot), plan)
+            if verdict.error_ratio is None:
+                # Quiet moment: look once more over a window twice as long before giving up.
+                sleep(plan.interval_seconds)
+                verdict = analyse(before, lab.edge_counts(new.slot), plan)
+            if not verdict.passed:
+                return _abort(lab, state, new, state_file, verdict.reason)
+            events.emit("rollout", "analysis", f"Step at {share}% passed: {verdict.reason}", share=share)
 
-    lab.set_weights({old: 0, new: 100})
-    sleep(plan.drain_seconds)  # let requests already inside the old version finish
-    lab.process(slot_process(old), "stop")
+        lab.set_weights({old.slot: 0, new.slot: 100})
+        sleep(plan.drain_seconds)  # let requests already inside the old version finish
+        lab.process(slot_process(old.slot), "stop")
+    except Exception as error:
+        # The rollout itself broke (a lost connection, a crash of the tooling). The canary must not
+        # keep its share of traffic because of that.
+        _abort(lab, state, new, state_file, f"the rollout stopped with an error: {error}")
+        raise
+    save_state(State(live=new, previous=old), state_file)
     events.emit("rollout", "promoted", f"{version} promoted. It now receives all traffic", version=version)
     return Outcome(True, version, "all steps passed")
 
 
-def _abort(lab: Lab, old: str, new: str, version: str, old_version: str, reason: str) -> Outcome:
+def _abort(lab: Lab, state: State, new: Release, state_file: Path, reason: str) -> Outcome:
+    old = state.live
     events.emit(
         "rollout",
         "alert",
-        f"CanaryAnalysisFailed: {version} failed its analysis, {reason}",
+        f"CanaryAnalysisFailed: {new.version} failed its analysis, {reason}",
         role="detect",
         alert="CanaryAnalysisFailed",
         state="firing",
         severity="ticket",
         protects="availability",
     )
-    lab.set_weights({old: 100, new: 0})
-    lab.process(slot_process(new), "stop")
+    lab.set_weights({old.slot: 100, new.slot: 0})
+    lab.process(slot_process(new.slot), "stop")
+    save_state(replace(state, canary=None), state_file)
     events.emit(
         "rollout",
         "rollback",
-        f"Rolled back automatically. All traffic is on {old_version} again",
+        f"Rolled back automatically. All traffic is on {old.version} again",
         role="mitigate",
-        version=old_version,
+        version=old.version,
     )
-    return Outcome(False, old_version, reason)
+    return Outcome(False, old.version, reason)
 
 
-def rollback(lab: Lab, plan: Plan | None = None, sleep: Callable[[float], None] = time.sleep) -> Outcome:
-    """Go back to the version that was live before the last promotion. No analysis: this is the way out."""
+def rollback(
+    lab: Lab, state_file: Path, plan: Plan | None = None, sleep: Callable[[float], None] = time.sleep
+) -> Outcome:
+    """The way out, without analysis. Only ever moves traffic to a version that was promoted before.
+
+    During an unfinished rollout it removes the canary. Otherwise it returns to the version the
+    live one replaced. With neither, it refuses: there is no known good version to go to.
+    """
     plan = plan or Plan()
-    current = live_slot(lab.weights())
-    previous = other_slot(current)
-    status = lab.status()
-    bad_version = status[slot_process(current)]["version"]
-    good_version = status[slot_process(previous)]["version"]
-    lab.process(slot_process(previous), "start")
-    lab.wait_ready([slot_process(previous)], plan.ready_timeout_seconds)
-    lab.set_weights({current: 0, previous: 100})
+    state = load_state(lab, state_file)
+    if state.canary is not None:
+        lab.set_weights({state.live.slot: 100, state.canary.slot: 0})
+        lab.process(slot_process(state.canary.slot), "stop")
+        save_state(replace(state, canary=None), state_file)
+        text = f"Stopped the unfinished rollout of {state.canary.version}. All traffic is on {state.live.version}"
+        events.emit("rollout", "rollback", text, role="mitigate", version=state.live.version)
+        return Outcome(False, state.live.version, f"removed the canary {state.canary.version}")
+    if state.previous is None:
+        raise RolloutError(f"nothing to roll back to: {state.live.version} is the only version this lab has promoted")
+    bad, good = state.live, state.previous
+    # Started with the version and settings it was promoted with, not with whatever the slot ran last.
+    lab.process(slot_process(good.slot), "restart", good.env)
+    lab.wait_ready([slot_process(good.slot)], plan.ready_timeout_seconds)
+    lab.set_weights({bad.slot: 0, good.slot: 100})
     sleep(plan.drain_seconds)
-    lab.process(slot_process(current), "stop")
+    lab.process(slot_process(bad.slot), "stop")
+    save_state(State(live=good), state_file)
     events.emit(
         "rollout",
         "rollback",
-        f"Rolled back from {bad_version} to {good_version}",
+        f"Rolled back from {bad.version} to {good.version}",
         role="mitigate",
-        version=good_version,
+        version=good.version,
     )
-    return Outcome(False, good_version, f"rolled back from {bad_version}")
+    return Outcome(False, good.version, f"rolled back from {bad.version}")

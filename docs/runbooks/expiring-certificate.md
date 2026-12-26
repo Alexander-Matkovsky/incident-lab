@@ -20,6 +20,13 @@ server-side metric will show a single error.
    The edge picks up a changed file within a second, without a restart.
 2. If the certificate has already expired, customers are failing now: say so in the incident channel first.
 
+## What the drill's number means
+
+In the drill the certificate is given 45 seconds to live and the alert threshold is 25 seconds, held
+for 2. Detection after about 22 seconds is therefore arithmetic, not speed. What the drill proves
+is that the alert fires while the certificate is still valid, that the runbook step works, and that
+no connection was refused in between.
+
 ## Why this needs a probe
 
 The alert comes from a probe that connects to the edge from outside and reads the certificate it is

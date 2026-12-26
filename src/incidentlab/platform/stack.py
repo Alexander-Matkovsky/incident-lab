@@ -18,7 +18,7 @@ from typing import Any
 
 from prometheus_client.parser import text_string_to_metric_families
 
-from incidentlab import certs
+from incidentlab import certs, config
 from incidentlab.platform.supervisor import ProcessSpec
 from incidentlab.store import Store
 
@@ -100,6 +100,10 @@ class Layout:
         return f"sqlite:///{self.state_dir / 'lab.db'}"
 
     @property
+    def rollout_file(self) -> Path:
+        return self.state_dir / "rollout.json"
+
+    @property
     def edge_url(self) -> str:
         return f"https://localhost:{self.ports.edge}"
 
@@ -109,6 +113,10 @@ class Layout:
         Store(self.database_url).create_schema()
         certs.ensure(self.tls_dir, time.time(), EDGE_CERT_SECONDS)
         self.events_file.touch()
+        # A new session starts with slot a live and no release history. What the last session
+        # promoted or how it split traffic says nothing about processes that are started afresh.
+        for leftover in (self.rollout_file, self.tls_dir / config.EDGE_WEIGHTS_FILE):
+            leftover.unlink(missing_ok=True)
 
 
 EDGE_CERT_SECONDS = 3600.0

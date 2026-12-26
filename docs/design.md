@@ -80,7 +80,8 @@ the two API slots export the same series names.
   `edge_cert_renewal_failures_total`
 - api: `http_requests_total{method,route,code}`, `http_request_duration_seconds` (histogram, label `route`),
   `queue_depth{status}`, `queue_oldest_age_seconds`, `db_errors_total{op}`, `app_info{version,faults}`
-- worker: `jobs_processed_total{outcome}` with outcome `done`, `retried` or `dead`,
+- worker: `jobs_processed_total{outcome}` with outcome `done`, `retried`, `dead` or `superseded`
+  (finished after its lease ran out, so another worker's result counts),
   `job_wait_seconds` (histogram, buckets 0.1 0.25 0.5 1 2 5 10 30 60), `job_duration_seconds` (histogram)
 - supervisor: `lab_process_up{process}`, `lab_process_restarts_total{process,reason}`,
   `lab_process_memory_utilisation{process}` (0 to 1 of the limit)
@@ -93,6 +94,19 @@ the two API slots export the same series names.
 `deploy/prometheus/rules.yaml` and `deploy/k8s/base/prometheusrule.yaml` from it. The lab monitor evaluates
 the same file with every window divided by `time_compression` (60), so a one hour window lasts one minute
 and a drill fits in two minutes.
+
+An alert may carry its own expression per environment (`compose_expr`, `kubernetes_expr`) where the
+signal has another source there. `ServiceUnreachable` is the outside probe in the lab, `up` of the edge
+in Compose and "no API pod is ready" in Kubernetes.
+
+## Rollout state
+
+`rollout.json` in the state directory holds what the rollout promoted (`live`), what that replaced
+(`previous`) and a rollout that has not finished (`canary`), each as slot, version and faults.
+`lab rollback` acts on this file only: it removes an unfinished canary, or returns to `previous`, or
+refuses. The edge writes its traffic split to `tls/weights.json` on every change and reads it at
+start, so an edge restart keeps a promotion. `lab up` removes both files: a new session starts with
+slot `a` live and no history.
 
 ## The five failures
 
@@ -162,6 +176,8 @@ with history, into `site/data/runs.json` and `site/data/runs.js` (the same docum
         "marks": {"injected": 12.0, "detected": 20.4, "mitigated": 20.6, "recovered": 27.0},
         "durations": {"detect_s": 8.4, "mitigate_s": 8.6, "recover_s": 15.0},
         "impact": {"requests": 160, "failed": 8, "slow": 0, "window_s": 8.0},
+        "orders": {"done": 575},
+        "other_alerts": [],
         "events": [
           {"t": 12.0, "source": "lab", "role": "inject", "text": "Deployed 1.1.0 as a canary"},
           {"t": 20.4, "source": "rollout", "role": "detect", "text": "CanaryAnalysisFailed: 52% of canary requests failed"},
@@ -191,11 +207,20 @@ with history, into `site/data/runs.json` and `site/data/runs.js` (the same docum
   the scenario's own signal was back on the good side of its alert threshold. Samples are taken once a
   second, so recovery is known to the second, detection and mitigation to the millisecond of their events.
 - `impact` counts the load generator's requests between injection and recovery (`window_s` seconds).
-  `failed` is a 5xx answer, a timeout or a refused connection. `slow` is an answer that took over 500 ms.
+  Every request opens a new connection. A request succeeded when a valid order got 202 or a read of an
+  accepted order got 200. Anything else is `failed`: another status, a timeout, a refused connection,
+  a rejected certificate. `slow` is an answer that took over 500 ms.
+- `orders` is where every order ended up for which the load generator holds a 202, counted by id
+  after the load has stopped: `done`, `failed` (dead-lettered), `queued`, or `missing` when the
+  database has no such order. `other_alerts` names every alert that fired besides the expected one.
 - Each run also carries `commit` and `environment` (with `load_average`, the machine's one minute load
   when the record was written). The bundle shows those of the latest run.
 - `history` covers every recorded run of the scenario. Failed runs count in `runs`; only passed runs
-  enter the `detect_s` and `recover_s` spreads, which are `null` when there is none.
+  enter the `detect_s` and `recover_s` spreads, which are `null` when there is none. A drill that
+  could not be carried out leaves a short record with `aborted` (the reason) instead of a timeline.
+  It counts in `runs` and in `history.aborted`, and is never the run the page draws.
+- `marks.resolved` is when the expected alert last cleared, and only counts if it stayed clear until
+  the run ended. A crash clears a memory alert too, so the first clearing proves nothing.
 - `healing` is `self` (the system recovered without a person) or `runbook` (a scripted runbook step was
   needed; it appears as an event with role `operator`).
 - A series value is `null` where nothing was sampled. `focus.unit` is `percent` (values are 0 to 1),

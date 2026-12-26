@@ -22,8 +22,12 @@ incident and go to [database-lock.md](database-lock.md) for the general availabi
 
 ## If the rollback did not happen
 
-1. Roll back by hand: `lab rollback`.
+1. Roll back by hand: `lab rollback`. While a rollout is unfinished this removes the canary and gives
+   the promoted version all traffic. It never moves traffic to a version that was not promoted before.
 2. Check the edge weights again with `lab status`.
+
+`lab rollback` after the automatic rollback has finished does something else: it returns to the
+version before the one that is live now. If there is none it refuses and changes nothing.
 
 ## On Kubernetes
 

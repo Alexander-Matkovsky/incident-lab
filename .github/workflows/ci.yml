@@ -57,7 +57,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       # The 80% coverage gate is in pyproject.toml, so it is the same here and on a laptop.
-      - run: uv run pytest --cov
+      # The drills boot the whole lab and have a job of their own below.
+      - run: uv run pytest --cov -m "not drill"
       # The Prometheus rules in deploy/ are generated from slo/slos.yaml. Stale files fail here.
       - run: uv run lab rules --check
 
@@ -139,10 +140,6 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      # Only to push to GHCR, and the push step runs on the default branch only.
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,19 +188,6 @@ jobs:
           retention-days: 1
           # A layer tarball is already compressed.
           compression-level: 0
-
-      - name: Push to GHCR
-        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # Plain docker commands: the scanned file is loaded and pushed as it is, not rebuilt.
-        # GHCR wants a lowercase name, and the repository owner may not be.
-        run: |
-          target="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
-          docker load --input "$RUNNER_TEMP/incident-lab.tar"
-          docker tag incident-lab:dev "$target"
-          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$target"
 
   rollout-rehearsal:
     needs: image
@@ -280,3 +264,30 @@ jobs:
           kubectl --namespace incident-lab get analysisrun --output yaml || true
           kubectl --namespace incident-lab get events --sort-by=.lastTimestamp || true
           kubectl --namespace incident-lab logs --selector app.kubernetes.io/part-of=incident-lab --all-containers --prefix --tail=50 || true
+
+  publish:
+    # The only job that can write anywhere, and it runs last: an image reaches the registry only
+    # after the tests, the drills, the scan and the rollout rehearsal have all passed on it.
+    needs: [test, drills, validate, image, rollout-rehearsal]
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - name: Push to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Plain docker commands: the scanned file is loaded and pushed as it is, not rebuilt.
+        # GHCR wants a lowercase name, and the repository owner may not be.
+        run: |
+          target="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          docker load --input "$RUNNER_TEMP/incident-lab.tar"
+          docker tag incident-lab:dev "$target"
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$target"

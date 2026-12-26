@@ -1,50 +1,56 @@
-# Progress
+# Status
 
-Last updated: 2026-12-26, about 02:15 local. Stopped by the usage limit in the middle of step 8.
+What is finished, what has only been written, and what the unfinished parts need. The measured
+results are in the [README](README.md) table, which `lab publish` writes from `runs/`.
 
-## State in one paragraph
+## Run and checked on one machine
 
-The lab works end to end on local processes: `lab up`, five drills, records, incident page. All five
-drills passed twice as development runs (records in the session scratchpad, not in `runs/`). The
-delivery files are written and statically validated, never executed. `runs/` is still empty on
-purpose: recorded runs are made once, from a clean commit, when the code is frozen.
+- The service, the platform stand-ins and the five drills (`make drills`).
+- Unit tests with the coverage gate (`make test`), lint and formatting (`make lint`).
+- The alert rules are generated from `slo/slos.yaml` and checked for drift (`lab rules --check`).
+- `scripts/validate_deploy.py` cross-checks the delivery files against each other and `docs/design.md`.
+- `docker compose -f deploy/compose.yaml config` accepts the Compose file.
+- The pinned GitHub Action commits were compared with their upstream tags.
+- The incident page was looked at in a browser at desktop and phone width.
 
-## Done and committed
+## Written, not run yet
 
-- Service, platform stand-ins, load generator, drill engine, five scenarios, runbooks, CLI, Makefile.
-- Delivery: Dockerfile, Compose, Kubernetes with Argo Rollouts canary, Terraform, CI workflow,
-  `scripts/validate_deploy.py` (passes), all nine pinned GitHub Action commits checked against upstream.
-- Rule generator renders per environment (`kubernetes:` selectors, `kubernetes_expr`); rules regenerated.
-- Incident page (`site/`), sample-data fallback removed, chart trimmed to 15 s before injection.
-- README with a generated results block (`lab publish` fills it), `docs/decisions.md`, `docs/design.md`.
+| Part | What it needs |
+|---|---|
+| Container image and Compose stack | A running Docker engine and the images below |
+| Kubernetes manifests, Argo Rollouts canary, Terraform | kind, kubectl, helm, terraform, and the node image below |
+| Image scan | trivy |
+| CI workflow | A GitHub repository to run in |
+| Prometheus rules in a real Prometheus | The Compose stack, or promtool |
 
-## Not done yet, in order
+Images, compressed size for linux/arm64 as the registries report it:
 
-1. Tests: a subagent was writing `tests/` (untracked, state unknown). Run
-   `.venv/bin/pytest --cov -m "not drill"`, fix, reach 80%. Add tests for `record.results_table`,
-   `record.write_results`, `record.commit` and the `URLError` message in `cli.main`.
-2. Confirm the second development run of `memory-leak` and `expiring-certificate` passed
-   (scratchpad `drills-2.log`) after the monitor change (burn alerts wait for a full long window)
-   and the 60 s baseline for every scenario.
-3. Freeze, commit, then record: `lab drills` three times into `runs/`, `lab publish`, commit the
-   records, `site/data/runs.*` and the README table. The commit in the records must not say `-dirty`.
-4. Browser check of the page at desktop and phone width with the real records (reload without cache:
-   the page server sends no cache headers). Save `docs/img/incident-page.png`, which the README shows.
-5. Sceptical SRE review of `src/` and `deploy/`, fix findings.
-6. Final report with screenshots.
+| Image | Size | Used by |
+|---|---|---|
+| `python:3.13-slim-trixie` | 43 MB | Dockerfile base |
+| `ghcr.io/astral-sh/uv:0.12.0` | 21 MB | Dockerfile build stage |
+| `postgres:17-alpine` | 118 MB | Compose |
+| `prom/prometheus:v3.17.0` | 109 MB | Compose |
+| `grafana/grafana:13.4.1` | 475 MB | Compose |
+| `jaegertracing/jaeger:2.23.0` | 53 MB | Compose |
+| `curlimages/curl:8.24.0` | 11 MB | Rollout rehearsal |
+| `kindest/node:v1.37.0` | 355 MB | kind cluster |
 
-## Needs Alexander's OK (nothing here was done)
+The Compose path is about 820 MB in total. The images inside the three Helm charts (cert-manager,
+Argo Rollouts, kube-prometheus-stack) were not measured.
 
-- Start Colima and pull images: python:3.13-slim-trixie, ghcr.io/astral-sh/uv:0.12.0,
-  postgres:17-alpine, prom/prometheus:v3.17.0, grafana/grafana:13.4.1, jaegertracing/jaeger:2.23.0.
-  Sizes not measured yet.
-- Install kind, kubectl, helm, terraform, trivy to run the Kubernetes path locally.
-- Push to GitHub so the CI workflow can run.
+## Known gaps
 
-## Notes for whoever continues
+- No drill fires `ServiceUnreachable`, `LatencyFastBurn` or the `SlowBurn` tickets. The README lists them.
+- A leak faster than two minutes escapes `MemoryNearLimit`. An alert on restarts is the missing piece.
+- The canary judges errors only. Watching memory during the canary is the next step.
+- In Kubernetes the objectives are measured at the API pods, not at the ingress.
+- The cert-manager `honorLabels` setting and the Kubernetes expressions of three alerts
+  (`MemoryNearLimit`, `CertExpiringSoon`, `ServiceUnreachable`) have never met a real cluster.
 
-- Development data must never be published: `site/data/` is empty now and is filled only by
-  `lab publish` from `runs/`.
-- Drills use port base 47300, the interactive lab 47100, the page 47140.
-- The GateGuard hook blocks the first Bash command and the first write of each new file: state the
-  request and what the file is for, then retry.
+## Next steps
+
+1. Build the image and start the Compose stack; load the generated rules into Prometheus.
+2. Apply the Kubernetes path to a kind cluster and run `scripts/ci/rollout_rehearsal.sh`.
+3. Push to GitHub and let the CI workflow run once.
+4. Add a drill for a total outage, so `ServiceUnreachable` stops being a guess.

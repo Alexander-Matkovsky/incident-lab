@@ -97,8 +97,10 @@ def create_app(settings: config.Settings | None = None, store: Store | None = No
             raise HTTPException(status_code=404, detail="order not found")
         return order
 
+    # `async`, so it is answered on the event loop and not in the thread pool the database calls
+    # use. A database that hangs must not be able to make the process look dead.
     @app.get("/healthz", include_in_schema=False)
-    def healthz() -> dict[str, str]:
+    async def healthz() -> dict[str, str]:
         """Liveness: the process answers. Deliberately does not touch the database."""
         return {"status": "ok", "version": settings.version}
 

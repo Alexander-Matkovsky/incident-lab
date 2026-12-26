@@ -201,6 +201,14 @@ pre code::before { content: "$ "; color: var(--ink-soft); }   /* a prompt that i
   .reading-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 0.8fr); }
 }
 
+/* What a check observed is a sentence, not a number, and the column it sits in is half a page
+   wide at best. So each check is a short stack: its name, what was observed, the limit. */
+.checks thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.checks tr { display: grid; grid-template-columns: 4.6rem 1fr; padding-block: 0.6rem; border-bottom: 1px solid var(--rule); }
+.checks th, .checks td { padding: 0; border: 0; }
+.checks td.num { grid-column: 2; color: var(--ink-soft); }
+.checks td.num::before { content: attr(data-label) ": "; }
+
 @media print {
   .skip-link { display: none; }
   .sample-banner { position: static; background: none; color: var(--ink); border: 2px solid var(--ink); }

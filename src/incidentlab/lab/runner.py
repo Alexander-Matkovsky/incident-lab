@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -66,7 +66,7 @@ class Measurement:
     events: list[dict[str, Any]]
     impact: Stats
     impact_window_s: float
-    orders: dict[str, int]
+    orders: dict[str, int]  # every order the customer was told was accepted, by where it ended up
 
 
 def _metric(values: Sequence[dict[str, Any]], name: str, **labels: str) -> float | None:
@@ -123,6 +123,7 @@ class Sampler:
             "queue_age_s": _metric(values, "queue_oldest_age_seconds"),
             "memory_ratio": _metric(values, "lab_process_memory_utilisation"),
             "cert_remaining_s": _metric(values, "probe_cert_seconds_remaining"),
+            "probe_ok": _metric(values, "probe_success"),
             "canary_weight": _metric(values, "edge_upstream_weight", upstream=NEW_SLOT),
             # The alert needs both windows above the threshold, so the lower one decides.
             "burn_rate": min(burns) if burns and all(burn is not None for burn in burns) else None,
@@ -219,15 +220,27 @@ def _require_steady(context: Context, started_at: float) -> None:
         )
 
 
-def _drained_orders(layout: Layout, expected_failed: int) -> dict[str, int]:
-    """Order counts by status once the queue has had time to empty."""
+MISSING = "missing"  # the customer holds a 202 for it and the database has no such order
+
+
+def accepted_orders(accepted: Sequence[str], statuses: Mapping[str, str]) -> dict[str, int]:
+    """Where each accepted order ended up. Counted by id, so an order that was never stored shows as missing."""
+    counts: dict[str, int] = {}
+    for order_id in accepted:
+        status = statuses.get(order_id, MISSING)
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def _drained_orders(layout: Layout, accepted: Sequence[str], expected_failed: int) -> dict[str, int]:
+    """The fate of every accepted order once the queue has had time to empty. Call after the load has stopped."""
     store = Store(layout.database_url)
 
     def settled() -> dict[str, int] | None:
-        counts = store.order_counts()
+        counts = accepted_orders(accepted, store.order_statuses())
         return counts if counts.get("queued", 0) == 0 and counts.get("failed", 0) >= expected_failed else None
 
-    return _wait_for(settled, DRAIN_TIMEOUT_SECONDS, poll=0.5) or store.order_counts()
+    return _wait_for(settled, DRAIN_TIMEOUT_SECONDS, poll=0.5) or accepted_orders(accepted, store.order_statuses())
 
 
 def _drill(scenario: Scenario, context: Context, sampler: Sampler, spec: slo.Spec) -> dict[str, float | None]:
@@ -266,9 +279,18 @@ def _drill(scenario: Scenario, context: Context, sampler: Sampler, spec: slo.Spe
     )
     if any(known.name == scenario.expected_alert for known in spec.notifications):
         return marks  # a one-off notification has nothing to resolve
-    resolved = _wait_for(lambda: _first(since(), alert("resolved")), RESOLVE_TIMEOUT_SECONDS)
-    marks["resolved"] = resolved["ts"] if resolved else None
+    marks["resolved"] = _wait_for(lambda: cleared_at(since(), scenario.expected_alert), RESOLVE_TIMEOUT_SECONDS)
     return marks
+
+
+def cleared_at(found: Sequence[dict[str, Any]], name: str) -> float | None:
+    """When the alert last cleared, or None while its latest word is still "firing".
+
+    The first "resolved" is not enough: a crash clears a memory alert too, and the alert fires
+    again as soon as the restarted process has leaked its way back up.
+    """
+    states = [event for event in found if event.get("alert") == name and event.get("state")]
+    return states[-1]["ts"] if states and states[-1]["state"] == "resolved" else None
 
 
 def _measure(scenario: Scenario, layout: Layout, spec: slo.Spec, options: Options) -> Measurement:
@@ -286,7 +308,9 @@ def _measure(scenario: Scenario, layout: Layout, spec: slo.Spec, options: Option
         _require_steady(context, started_at)
         marks = _drill(scenario, context, sampler, spec)
         time.sleep(COOLDOWN_SECONDS)
-        orders = _drained_orders(layout, scenario.expected_failed_orders)
+        sampler.stop()
+        load.stop()  # no new orders from here on, so every accepted one can be followed to its end
+        orders = _drained_orders(layout, load.accepted(), scenario.expected_failed_orders)
     finally:
         sampler.stop()
         load.stop()
@@ -322,7 +346,9 @@ def checks(scenario: Scenario, measured: Measurement, spec: slo.Spec) -> list[Ch
     since = [event for event in measured.events if event["ts"] >= injected]
     operator_steps = sum(1 for event in since if event.get("role") == "operator")
     counts = measured.orders
-    waiting, failed = counts.get("queued", 0), counts.get("failed", 0)
+    waiting, failed, missing = counts.get("queued", 0), counts.get("failed", 0), counts.get(MISSING, 0)
+    others = sorted({event["alert"] for event in since if event.get("state") == "firing"} - {scenario.expected_alert})
+    surprising = [name for name in others if name not in scenario.also_fires]
     found = [
         Check(
             f"{scenario.expected_alert} fired",
@@ -339,23 +365,34 @@ def checks(scenario: Scenario, measured: Measurement, spec: slo.Spec) -> list[Ch
         Check(
             "Recovered without a person" if scenario.healing == "self" else "The runbook step fixed it",
             recover is not None and operator_steps == (0 if scenario.healing == "self" else 1),
-            f"{operator_steps} runbook steps",
+            f"{operator_steps} runbook step" + ("" if operator_steps == 1 else "s"),
             "0 runbook steps" if scenario.healing == "self" else "1 runbook step",
         ),
         Check(
             "No accepted order was lost",
-            waiting == 0 and failed == scenario.expected_failed_orders,
-            f"{counts.get('done', 0)} fulfilled, {failed} dead-lettered, {waiting} still waiting",
-            f"{scenario.expected_failed_orders} dead-lettered, 0 still waiting",
+            sum(counts.values()) > 0 and missing == 0 and waiting == 0 and failed == scenario.expected_failed_orders,
+            f"{sum(counts.values())} accepted, {counts.get('done', 0)} fulfilled, {failed} dead-lettered, "
+            f"{waiting} still waiting, {missing} missing",
+            f"{scenario.expected_failed_orders} dead-lettered, 0 still waiting, 0 missing",
+        ),
+        Check(
+            "No alert fired that the scenario does not explain",
+            not surprising,
+            ("also fired: " + ", ".join(others)) if others else "no other alert",
+            ("at most " + ", ".join(scenario.also_fires)) if scenario.also_fires else "no other alert",
         ),
     ]
     if not any(known.name == scenario.expected_alert for known in spec.notifications):
+        # Judged on the whole run: the alert's last word must be "resolved", cooldown included.
+        quiet = cleared_at(since, scenario.expected_alert)
         found.append(
             Check(
-                "The alert cleared by itself",
-                marks["resolved"] is not None,
-                _seconds(after_injection("resolved")),
-                "clears after recovery",
+                "The alert cleared by itself and stayed clear",
+                marks["resolved"] is not None and quiet is not None,
+                "fired again before the run ended"
+                if marks["resolved"] is not None and quiet is None
+                else _seconds(after_injection("resolved")),
+                "clear when the run ends",
             )
         )
     observed = Observed(since, [s for s in measured.samples if s["ts"] >= injected], marks, measured.impact)
@@ -387,11 +424,21 @@ def run(scenario: Scenario, options: Options | None = None) -> tuple[dict[str, A
     layout = Layout((options.state_root / run_id).resolve(), Ports(options.port_base))
     spec = slo.load(layout.slo_file)
     _require_free_ports(layout.ports)
+    code = record.commit(REPO_ROOT)  # read before the lab starts: a commit made during the drill is not what ran
     layout.state_dir.mkdir(parents=True)  # fails if it exists: a drill never reuses or removes older state
+    started_at = time.time()
     lab = _start_lab(layout, scenario)
     try:
         with _EventsFile(layout.events_file):
             measured = _measure(scenario, layout, spec, options)
+    except Exception as error:
+        # Not a result, but it happened: leave a record so the count of runs stays honest.
+        reason = f"{type(error).__name__}: {error}"
+        record.write(
+            record.aborted(scenario, run_id, started_at, reason, record.environment(spec, options.rps), code),
+            options.runs_dir,
+        )
+        raise
     finally:
         _stop_lab(lab)
     result = record.build(
@@ -401,7 +448,7 @@ def run(scenario: Scenario, options: Options | None = None) -> tuple[dict[str, A
         checks=checks(scenario, measured, spec),
         threshold=threshold_for(spec, scenario.focus.threshold_alert),
         environment=record.environment(spec, options.rps),
-        commit=record.commit(REPO_ROOT),
+        commit=code,
     )
     path = record.write(result, options.runs_dir)
     if result["passed"] and not options.keep_state:

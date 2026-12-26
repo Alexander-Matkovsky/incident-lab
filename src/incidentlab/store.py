@@ -95,6 +95,10 @@ class QueueStats:
     oldest_waiting_seconds: float
 
 
+CONNECT_TIMEOUT_SECONDS = 2
+POOL_TIMEOUT_SECONDS = 2
+
+
 def _engine(url: str, timeout_ms: int) -> Engine:
     if url.startswith("sqlite"):
         # `timeout` is SQLite's busy timeout: how long a writer waits for the write lock.
@@ -107,9 +111,18 @@ def _engine(url: str, timeout_ms: int) -> Engine:
             cursor.close()
 
         return engine
-    # A statement that cannot get its lock fails fast instead of holding a request open.
+    # A statement that cannot get its lock fails fast instead of holding a request open. The same
+    # goes for a database that does not answer at all, and for waiting on a free pooled connection:
+    # without these two limits a hung database would hold every request for the driver's defaults.
     options = f"-c lock_timeout={timeout_ms} -c statement_timeout={timeout_ms * 10}"
-    return create_engine(url, connect_args={"options": options}, pool_pre_ping=True, pool_size=5, max_overflow=5)
+    return create_engine(
+        url,
+        connect_args={"options": options, "connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_timeout=POOL_TIMEOUT_SECONDS,
+    )
 
 
 class Store:
@@ -196,11 +209,16 @@ class Store:
         job = Job(row.id, row.order_id, row.attempts, row.enqueued_at, row.traceparent, items)
         return Claim(job=job, dead_lettered=dead_ids)
 
-    def complete(self, job_id: int, total_cents: int, now: float) -> None:
+    def complete(self, job_id: int, attempt: int, total_cents: int, now: float) -> bool:
+        """Record the result of the attempt that was claimed. False when the job is no longer ours.
+
+        `attempt` is the claim's own number. A worker that was slower than its lease finds a higher
+        number on the row, because another worker has claimed the job since, and must not touch it.
+        """
         with self.engine.begin() as connection:
             order_id = connection.execute(
                 update(jobs)
-                .where(jobs.c.id == job_id, jobs.c.status == RUNNING)
+                .where(jobs.c.id == job_id, jobs.c.status == RUNNING, jobs.c.attempts == attempt)
                 .values(status=DONE, leased_until=None)
                 .returning(jobs.c.order_id)
             ).scalar()
@@ -210,14 +228,18 @@ class Store:
                     .where(orders.c.id == order_id)
                     .values(status=DONE, total_cents=total_cents, completed_at=now)
                 )
+            return order_id is not None
 
-    def retry(self, job_id: int, error: str, now: float, delay_seconds: float) -> str:
-        """Put a failed job back, or dead-letter it when it is out of attempts. Returns the new status."""
+    def retry(self, job_id: int, attempt: int, error: str, now: float, delay_seconds: float) -> str:
+        """Put a failed job back, or dead-letter it when it is out of attempts. Returns the new status.
+
+        "unknown" when the job is no longer held by this attempt (see `complete`).
+        """
         new_status = case((jobs.c.attempts >= self.max_attempts, DEAD), else_=QUEUED)
         with self.engine.begin() as connection:
             row = connection.execute(
                 update(jobs)
-                .where(jobs.c.id == job_id, jobs.c.status == RUNNING)
+                .where(jobs.c.id == job_id, jobs.c.status == RUNNING, jobs.c.attempts == attempt)
                 .values(status=new_status, available_at=now + delay_seconds, leased_until=None, last_error=error)
                 .returning(jobs.c.status, jobs.c.order_id)
             ).first()
@@ -244,6 +266,11 @@ class Store:
         with self.engine.connect() as connection:
             rows = connection.execute(select(orders.c.status, func.count()).group_by(orders.c.status)).all()
         return {status: count for status, count in rows}
+
+    def order_statuses(self) -> dict[str, str]:
+        """Every order and its status, to compare with the orders a client was told were accepted."""
+        with self.engine.connect() as connection:
+            return {row.id: row.status for row in connection.execute(select(orders.c.id, orders.c.status))}
 
     def dead_letters(self, limit: int = 20) -> list[dict[str, Any]]:
         with self.engine.connect() as connection:

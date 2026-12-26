@@ -52,9 +52,12 @@ class Selector:
         match = _SELECTOR.match(text.strip())
         if not match:
             raise ValueError(f"not a metric selector: {text!r}")
-        labels = tuple(_LABEL.findall(match.group(2) or ""))
-        if (match.group(2) or "").strip() and not labels:
-            raise ValueError(f"cannot read the labels in {text!r}")
+        inside = (match.group(2) or "").strip()
+        labels = tuple(_LABEL.findall(inside))
+        # Every character must belong to a matcher that was understood. A matcher that is silently
+        # dropped would widen the selector, and an objective would count the wrong requests.
+        if _LABEL.sub("", inside).strip():
+            raise ValueError(f'cannot read the labels in {text!r}: only name="value" pairs, separated by commas')
         return cls(match.group(1), labels)
 
     def matches(self, name: str, labels: Mapping[str, str]) -> bool:
@@ -119,9 +122,19 @@ class ThresholdAlert:
     hold: str
     runbook: str
     # The whole alert expression in Kubernetes, where the signal comes from the platform and not
-    # from the lab's stand-ins. An alert that has one is left out of the Compose rules: Compose has
-    # neither source, and a rule that can never fire is worse than no rule.
+    # from the lab's stand-ins. An alert that has one is left out of the Compose rules unless it
+    # also has `compose_expr`: a rule that can never fire is worse than no rule.
     kubernetes_expr: str | None
+    compose_expr: str | None = None
+
+    def expr(self, kubernetes: bool) -> str | None:
+        """The alert as PromQL for one environment, or None where that environment has no signal for it."""
+        own = self.kubernetes_expr if kubernetes else self.compose_expr
+        if own:
+            return own
+        if self.kubernetes_expr and not kubernetes:
+            return None
+        return f"{self.selector.promql()} {self.op} {_number(self.value)}"
 
     def breached(self, value: float, lab: bool) -> bool:
         return _OPERATORS[self.op](value, self.lab_value if lab else self.value)
@@ -206,6 +219,7 @@ def parse(document: Mapping[str, Any]) -> Spec:
                 hold=raw["for"],
                 runbook=raw["runbook"],
                 kubernetes_expr=" ".join(raw["kubernetes_expr"].split()) if "kubernetes_expr" in raw else None,
+                compose_expr=" ".join(raw["compose_expr"].split()) if "compose_expr" in raw else None,
             )
         )
     notifications = tuple(
@@ -282,13 +296,13 @@ def rule_groups(spec: Spec, kubernetes: bool = False) -> list[dict[str, Any]]:
     threshold = [
         {
             "alert": alert.name,
-            "expr": alert.kubernetes_expr or f"{alert.selector.promql()} {alert.op} {_number(alert.value)}",
+            "expr": alert.expr(kubernetes),
             "for": alert.hold,
             "labels": {"severity": alert.severity, "slo": alert.protects},
             "annotations": {"summary": alert.summary, "runbook": alert.runbook},
         }
         for alert in spec.alerts
-        if kubernetes or not alert.kubernetes_expr
+        if alert.expr(kubernetes) is not None
     ]
     return [
         {"name": "incident-lab-slo-recording", "rules": recording},
@@ -303,7 +317,7 @@ def render(spec: Spec) -> dict[Path, str]:
     def dump(document: dict[str, Any], note: str = "") -> str:
         return HEADER + note + yaml.safe_dump(document, sort_keys=False, width=1000)
 
-    left_out = ", ".join(alert.name for alert in spec.alerts if alert.kubernetes_expr)
+    left_out = ", ".join(alert.name for alert in spec.alerts if alert.expr(kubernetes=False) is None)
 
     custom_resource = {
         "apiVersion": "monitoring.coreos.com/v1",

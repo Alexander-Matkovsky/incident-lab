@@ -61,7 +61,9 @@ flowchart LR
   a cluster. Each one is short enough to read in a sitting.
 - **Objectives as code** (`slo/slos.yaml`): three SLOs and every alert in one file. The lab monitor
   evaluates it directly, and `lab rules` generates the Prometheus rules for containers and
-  Kubernetes from it. Paging alerts are multi-window burn rates.
+  Kubernetes from it. The pages on the objectives are multi-window burn rates. Three more pages
+  watch what a burn rate cannot see: a queue that starts nothing, a certificate that is running
+  out, and a service nobody can reach.
 - **The failure lab** (`src/incidentlab/lab/`): the five scenarios, the drill runner, the record
   format and the runbook commands.
 - **Delivery** (`deploy/`, `.github/workflows/ci.yml`): one container image, Compose with
@@ -79,8 +81,9 @@ flowchart LR
 | `memory-leak` | A release leaks memory on every order | `MemoryNearLimit`, before the first kill | Runbook: roll back |
 | `expiring-certificate` | Renewal fails silently and the certificate runs out | `CertExpiringSoon`, from an outside probe | Runbook: give the renewer its access back |
 
-Runbooks are in [docs/runbooks](docs/runbooks). Each drill also checks one thing specific to its
-failure, for example that no accepted order was lost, or that the alert came before the damage.
+Runbooks are in [docs/runbooks](docs/runbooks). Every drill follows each order the service
+accepted to its end by id, and fails if an alert fired that the scenario does not explain. Each
+one also checks something specific to its failure, for example that the alert came before the damage.
 
 Three things the drills made visible:
 
@@ -103,6 +106,13 @@ Three things the drills made visible:
 | Kubernetes manifests, Argo Rollouts canary, Terraform | Written and cross-checked by `scripts/validate_deploy.py`. Not applied to a cluster yet. |
 | CI workflow | Written, with action versions pinned to verified commits. It has not run yet. |
 
+Alerts that no drill has fired yet, so by this project's own rule they are still guesses:
+
+- `ServiceUnreachable`, the page for a total outage. It exists because a burn rate divides by
+  traffic and an outage has none. Its runbook is marked untested.
+- `LatencyFastBurn`. No drill makes the service slow without making it fail.
+- The three `SlowBurn` tickets. Their six hour window is six minutes in the lab, longer than a drill.
+
 Known limits:
 
 - Lab time is compressed 60 to 1 and the lab runs on SQLite. The times prove that the loop closes
@@ -113,13 +123,19 @@ Known limits:
   never reach a pod are not counted there.
 - The Compose rules leave out `MemoryNearLimit` and `CertExpiringSoon`: nothing in that stack
   exports a container limit or probes the certificate from outside.
+- `MemoryNearLimit` waits two minutes. A leak that is faster than that kills the process before
+  the alert fires, and nothing alerts on the restarts themselves yet.
+- In the certificate drill the time to notice is arithmetic: the certificate gets 45 seconds, the
+  threshold is 25. The drill proves the order of events, not a speed.
+- The lab runs one API process, so a kill is a short outage. Requests in flight at a kill are
+  lost, because the edge does not send a write twice. The memory-leak drill counts them.
 
 ## Reading order
 
 1. [slo/slos.yaml](slo/slos.yaml): what is promised, and when someone gets paged.
 2. [src/incidentlab/lab/scenarios.py](src/incidentlab/lab/scenarios.py): the five failures.
 3. [src/incidentlab/lab/runner.py](src/incidentlab/lab/runner.py): how a drill measures.
-4. [docs/decisions.md](docs/decisions.md): ten decisions and what each one costs.
+4. [docs/decisions.md](docs/decisions.md): eleven decisions and what each one costs.
 5. [docs/design.md](docs/design.md): ports, settings, event and record formats.
 
 Built with AI assistance (Claude Code), under the author's direction.
