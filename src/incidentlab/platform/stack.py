@@ -110,7 +110,8 @@ class Layout:
     def prepare(self) -> None:
         """Do what must exist before any process starts: directories, schema, certificates."""
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        Store(self.database_url).create_schema()
+        with Store(self.database_url) as store:
+            store.create_schema()
         certs.ensure(self.tls_dir, time.time(), EDGE_CERT_SECONDS)
         self.events_file.touch()
         # A new session starts with slot a live and no release history. What the last session

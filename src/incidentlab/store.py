@@ -130,6 +130,16 @@ class Store:
         self.engine = _engine(url, timeout_ms)
         self.max_attempts = max_attempts
 
+    def close(self) -> None:
+        """Give back the pooled connections. For short-lived users: commands, the drill runner."""
+        self.engine.dispose()
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def create_schema(self) -> None:
         """Idempotent. Run once before the service starts (`lab migrate`)."""
         metadata.create_all(self.engine)

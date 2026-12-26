@@ -74,7 +74,8 @@ def cmd_migrate(_args: argparse.Namespace) -> int:
     url = make_url(config.load("migrate").database_url)
     if url.get_backend_name() == "sqlite" and url.database:
         Path(url.database).parent.mkdir(parents=True, exist_ok=True)
-    Store(url.render_as_string(hide_password=False)).create_schema()
+    with Store(url.render_as_string(hide_password=False)) as store:
+        store.create_schema()
     _say(f"Schema is in place in {url.render_as_string(hide_password=True)}")
     return 0
 

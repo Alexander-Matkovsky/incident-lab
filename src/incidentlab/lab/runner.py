@@ -234,13 +234,13 @@ def accepted_orders(accepted: Sequence[str], statuses: Mapping[str, str]) -> dic
 
 def _drained_orders(layout: Layout, accepted: Sequence[str], expected_failed: int) -> dict[str, int]:
     """The fate of every accepted order once the queue has had time to empty. Call after the load has stopped."""
-    store = Store(layout.database_url)
+    with Store(layout.database_url) as store:
 
-    def settled() -> dict[str, int] | None:
-        counts = accepted_orders(accepted, store.order_statuses())
-        return counts if counts.get("queued", 0) == 0 and counts.get("failed", 0) >= expected_failed else None
+        def settled() -> dict[str, int] | None:
+            counts = accepted_orders(accepted, store.order_statuses())
+            return counts if counts.get("queued", 0) == 0 and counts.get("failed", 0) >= expected_failed else None
 
-    return _wait_for(settled, DRAIN_TIMEOUT_SECONDS, poll=0.5) or accepted_orders(accepted, store.order_statuses())
+        return _wait_for(settled, DRAIN_TIMEOUT_SECONDS, poll=0.5) or accepted_orders(accepted, store.order_statuses())
 
 
 def _drill(scenario: Scenario, context: Context, sampler: Sampler, spec: slo.Spec) -> dict[str, float | None]:

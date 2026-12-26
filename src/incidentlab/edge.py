@@ -85,7 +85,8 @@ class Routing:
         unknown = set(weights) - set(self.upstreams)
         if unknown:
             raise ValueError(f"unknown upstream(s): {', '.join(sorted(unknown))}")
-        if any(not isinstance(value, int) or value < 0 for value in weights.values()):
+        # `type is int`, not isinstance: True is an int to Python and is not a traffic share.
+        if any(type(value) is not int or value < 0 for value in weights.values()):
             raise ValueError("weights must be whole numbers, zero or more")
         merged = {name: int(weights.get(name, 0)) for name in self.upstreams}
         if sum(merged.values()) <= 0:

@@ -48,10 +48,10 @@ def restore_ca_access(layout: Layout) -> None:
 
 
 def queue_report(layout: Layout, now: float | None = None) -> dict[str, Any]:
-    store = Store(layout.database_url)
-    stats = store.queue_stats(time.time() if now is None else now)
-    return {
-        "depth": stats.depth,
-        "oldest_waiting_seconds": round(stats.oldest_waiting_seconds, 1),
-        "dead_letters": store.dead_letters(),
-    }
+    with Store(layout.database_url) as store:
+        stats = store.queue_stats(time.time() if now is None else now)
+        return {
+            "depth": stats.depth,
+            "oldest_waiting_seconds": round(stats.oldest_waiting_seconds, 1),
+            "dead_letters": store.dead_letters(),
+        }
