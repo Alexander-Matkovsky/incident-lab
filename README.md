@@ -5,7 +5,11 @@ purpose, five different ways. Each failure has a command that causes it, the ale
 a runbook, and an automatic check that the system noticed and recovered. Every run is recorded, and
 the incident page is drawn from those records and nothing else.
 
-![The incident page: five failures on one time axis](docs/img/incident-page.png)
+![The incident page: five failures on one time axis](docs/img/incident-page.jpg)
+
+Each failure has its own sheet with the recording, the timeline and the checks
+([desktop](docs/img/incident-sheet.jpg), [timeline and checks](docs/img/incident-timeline.jpg),
+[phone](docs/img/incident-sheet-phone.jpg)).
 
 <!-- results:start (written by `lab publish` from runs/, do not edit) -->
 | Failure | Alert that fired | Noticed | Recovered | Healed | Runs passed | Range over passed runs |
@@ -109,7 +113,7 @@ Three things the drills made visible:
 | Part | State |
 |---|---|
 | Service, platform stand-ins, five drills, incident page | Run on one machine. The numbers above are measured. |
-| Unit tests and coverage gate | Run on one machine. |
+| Unit tests and coverage gate | Run on one machine: 660 tests, 93% branch coverage, gate at 80%. |
 | Alert rules for Prometheus | Generated from the spec and checked for drift. Not loaded into a real Prometheus yet. |
 | Container image, Compose stack | Written, and `docker compose config` accepts the file. Not built or started yet. |
 | Kubernetes manifests, Argo Rollouts canary, Terraform | Written and cross-checked by `scripts/validate_deploy.py`. Not applied to a cluster yet. |
