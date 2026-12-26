@@ -1,0 +1,33 @@
+GitHub Actions, workflow ci, first run, on the push of commit 3d2cf5c (2026-12-26, ubuntu-24.04 runners)
+
+job                 result    started    finished
+validate            success   07:13:27Z  07:13:58Z
+image               success   07:13:27Z  07:14:52Z
+test                success   07:13:27Z  07:13:53Z
+drills              success   07:13:28Z  07:21:29Z
+rollout-rehearsal   success   07:14:54Z  07:19:28Z
+publish             success   07:21:31Z  07:21:55Z
+
+test:
+  Required test coverage of 80.0% reached. Total coverage: 93.52%
+  660 passed, 1 deselected, 1 warning in 9.53s
+
+drills (lab runtime on the runner):
+  PASSED  record: runs/bad-release/20261226T071337Z-bad-release.json
+  PASSED  record: runs/database-lock/20261226T071456Z-database-lock.json
+  PASSED  record: runs/stuck-queue/20261226T071618Z-stuck-queue.json
+  PASSED  record: runs/memory-leak/20261226T071747Z-memory-leak.json
+  PASSED  record: runs/expiring-certificate/20261226T071946Z-expiring-certificate.json
+
+image (Trivy gate):
+  - '0': Clean (no security findings detected)
+
+rollout-rehearsal (kind cluster on the runner):
+  07:18:07  Releasing a bad version: the same image with LAB_FAULTS=error-burst
+  07:19:18  PASS  rollout aborted, phase Degraded: RolloutAborted: Rollout aborted update to revision 2: Step-based analysis phase error/failed: Metric "error-ratio" assessed Failed due to failed (1) > failureLimit (0)
+  07:19:18  PASS  stable ReplicaSet is still api-c66588c99
+  07:19:18  PASS  canary analysis measured an error ratio of 0.5306426888796274 (limit 0.05)
+  07:19:18  PASS  canary ReplicaSet api-6d7f8b57d5 is scaled to zero
+  07:19:18  PASS  stable ReplicaSet api-c66588c99 has 4 of 4 pods ready
+  07:19:22  PASS  20 of 20 orders to the stable Service succeeded
+  07:19:22  Rehearsal passed: the bad release was stopped at the canary and rolled back automatically

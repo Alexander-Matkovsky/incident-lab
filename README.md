@@ -124,7 +124,8 @@ Three things the drills made visible:
 ## What was run, and what was not
 
 The lab and its drills ran on a Mac. The container and cluster paths ran on a second machine:
-Linux x86_64, 4 cores, Docker 27. The raw output is in [`docs/evidence`](docs/evidence).
+Linux x86_64, 4 cores, Docker 27. The CI workflow ran on GitHub's runners. The raw output is in
+[`docs/evidence`](docs/evidence).
 
 | Part | State |
 |---|---|
@@ -136,7 +137,7 @@ Linux x86_64, 4 cores, Docker 27. The raw output is in [`docs/evidence`](docs/ev
 | Image scan | Trivy 0.77: no HIGH or CRITICAL finding that has a fix. The first scan found five, all inside pip, which the image no longer carries. Findings without a fix remain in the Debian base. |
 | Kubernetes manifests and the canary | Applied to a kind cluster (Kubernetes 1.37). `rollout_rehearsal.sh` passed on two clusters: Argo Rollouts measured 58% and 51% failed requests on the canary and rolled back in 66 s, with 4 of 4 stable pods serving and 20 of 20 orders accepted. A healthy release was promoted through both steps in 3 min 52 s. |
 | Terraform | `apply` builds the cluster, the image, three operators and the manifests from nothing, and `destroy` removes them. The first `destroy` hung, which is now fixed in `main.tf`. |
-| CI workflow | Written, with action versions pinned to verified commits. It has not run yet: its commands were run by hand as listed above, the workflow file itself was not. |
+| CI workflow | Run on GitHub Actions. The first run passed all six jobs in eight and a half minutes: tests, the five drills, validation, image build and scan, the rollout rehearsal on a kind cluster (53% failed requests on the canary, rolled back in 71 s), and the image push. |
 | Ingress | The kind cluster has no ingress controller, so the Ingress was accepted by the API and never served a request. |
 
 Alerts that no drill has fired yet, so by this project's own rule they are still guesses:

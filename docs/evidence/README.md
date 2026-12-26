@@ -13,6 +13,7 @@ shortened to `~`. Nothing else was edited.
 | `rollout-rehearsal-1.txt` | `scripts/ci/rollout_rehearsal.sh` on a kind cluster set up with the commands of the CI job |
 | `rollout-rehearsal-2-terraform.txt` | The same script on a cluster built by `terraform apply` |
 | `terraform-cycle.txt` | `terraform apply`, a look at the application, `terraform destroy`, each timed |
+| `ci-run-1.txt` | The first run of the CI workflow on GitHub Actions: each job's result and the lines that matter |
 
 Not in a file, read from the terminal during the second cluster run: a healthy release
 (the same image, fault switched off) went through both canary steps and was promoted.

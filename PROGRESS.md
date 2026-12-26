@@ -25,6 +25,12 @@ results are in the [README](README.md) table, which `lab publish` writes from `r
   readiness, container memory and queue age metrics they read were checked to have data.
 - `terraform apply` and `terraform destroy` both complete.
 
+## Run on GitHub Actions
+
+- The CI workflow ran on the first push and all six jobs passed: tests (660, coverage 93.5%), the
+  five drills on the runner, validation, image build and Trivy gate, the rollout rehearsal on a kind
+  cluster, and the image push to the registry. Summary in `docs/evidence/ci-run-1.txt`.
+
 What running it found and fixed: Grafana could not start its Prometheus plugin on a read-only
 filesystem, and its unused plugins filled the memory limit; five fixable HIGH findings sat inside
 pip in the image; the CI cluster did not scrape cert-manager, so `CertExpiringSoon` had no data
@@ -34,7 +40,6 @@ there; `terraform destroy` hung on a finalizer. The output of each run is in `do
 
 | Part | What it needs |
 |---|---|
-| CI workflow | A GitHub repository to run in |
 | Ingress | An ingress controller in the cluster |
 | The image on arm64 | The container path ran on x86_64 only |
 
@@ -50,6 +55,6 @@ there; `terraform destroy` hung on a finalizer. The output of each run is in `do
 
 ## Next steps
 
-1. Push to GitHub and let the CI workflow run once.
-2. Add a drill for a total outage, so `ServiceUnreachable` stops being a guess.
-3. Run the five drills against the Compose stack, not only the bad release.
+1. Add a drill for a total outage, so `ServiceUnreachable` stops being a guess.
+2. Run the five drills against the Compose stack, not only the bad release.
+3. Put an ingress controller in the kind cluster, so the Ingress serves a request.
