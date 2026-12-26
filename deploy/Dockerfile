@@ -35,8 +35,11 @@ RUN uv sync --frozen --no-dev --extra postgres --extra otlp
 FROM python:3.13-slim-trixie
 
 # A passwd entry for uid 10001, because libpq looks up the current user when it connects.
+# pip goes: nothing is installed at run time, and the copies of urllib3, msgpack and setuptools
+# it carries inside itself were the only findings of the image scan.
 RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /app app
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /app app \
+    && python -m pip uninstall --yes --quiet --root-user-action=ignore pip
 
 # Unbuffered so a log line reaches the collector before a crash, not after.
 ENV PYTHONUNBUFFERED=1 \
