@@ -1,0 +1,9 @@
+06:14:19Z  baseline: 20 requests per second for 180 s
+06:17:19Z  injecting: api restarted with LAB_FAULTS=error-burst
+06:18:39Z  AvailabilityFastBurn firing 80 s after the injection
+06:18:39Z  mitigating: api restarted without the fault
+06:18:54Z  healthy API back after 7 s, AvailabilityFastBurn cleared by itself 15 s after the mitigation
+baseline: 0 of 3500 requests failed
+faulty release: 382 of 1601 requests failed
+after the mitigation: 35 of 300 requests failed
+06:18:54Z  PASSED  baseline 180 s, fired after 80 s, cleared after 15 s

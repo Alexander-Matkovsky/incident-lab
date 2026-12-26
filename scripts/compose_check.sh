@@ -65,8 +65,17 @@ broken="$(curl --silent --fail http://localhost:9090/api/v1/rules | json 'sum(1 
 [ "$broken" = 0 ] || fail "$broken rules do not evaluate"
 "${compose[@]}" exec -T prometheus promtool check rules /etc/prometheus/rules.yaml >/dev/null || fail "promtool rejects the rules"
 "${compose[@]}" exec -T prometheus promtool check config /etc/prometheus/prometheus.yml >/dev/null || fail "promtool rejects the config"
-ratio="$(curl --silent --fail --get --data-urlencode 'query=slo:error_ratio:rate5m{slo="availability"}' http://localhost:9090/api/v1/query | json 'data["data"]["result"][0]["value"][1]')"
-pass "Prometheus scrapes api, edge and worker; $alerts alerts loaded, every rule evaluates, promtool accepts rules and config (availability error ratio now: $ratio)"
+# A rate needs two scrapes, so on a stack that has just started the first answer is empty or
+# NaN (no requests divided by no requests). A number means the order above has been counted.
+ratio=""
+for _ in $(seq 1 12); do
+  ratio="$(curl --silent --fail --get --data-urlencode 'query=slo:error_ratio:rate5m{slo="availability"}' http://localhost:9090/api/v1/query \
+    | json '(data["data"]["result"] or [{"value": [0, ""]}])[0]["value"][1]')"
+  [ -n "$ratio" ] && [ "$ratio" != NaN ] && break
+  sleep 5
+done
+[ -n "$ratio" ] && [ "$ratio" != NaN ] || fail "the availability error ratio has no value after a minute of scrapes"
+pass "Prometheus scrapes api, edge and worker; $alerts alerts loaded, every rule evaluates, promtool accepts rules and config (share of failed requests now: $ratio)"
 
 # 4 ------------------------------------------------------------------------------------------------
 [ "$(curl --silent --fail http://localhost:3000/api/health | json 'data["database"]')" = ok ] || fail "Grafana is not healthy"

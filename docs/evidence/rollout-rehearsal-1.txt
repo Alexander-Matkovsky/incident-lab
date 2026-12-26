@@ -1,0 +1,21 @@
+06:29:23  Waiting for the database, the migration, the worker and the first API version
+partitioned roll out complete: 1 new pods have been updated...
+job.batch/migrate condition met
+deployment "worker" successfully rolled out
+06:29:23  Starting the load generator
+networkpolicy.networking.k8s.io/rehearsal-loadgen created
+pod/rehearsal-loadgen created
+pod/rehearsal-loadgen condition met
+06:29:28  Orders are accepted. Letting the stable version take traffic for 30 s
+06:29:58  Stable ReplicaSet before the release: api-c66588c99
+06:29:58  Releasing a bad version: the same image with LAB_FAULTS=error-burst
+rollout.argoproj.io/api patched
+06:29:59  Waiting for Argo Rollouts to abort the release (canary pod, 60 s of traffic, first measurement)
+06:31:05  PASS  rollout aborted, phase Degraded: RolloutAborted: Rollout aborted update to revision 2: Step-based analysis phase error/failed: Metric "error-ratio" assessed Failed due to failed (1) > failureLimit (0)
+06:31:05  PASS  stable ReplicaSet is still api-c66588c99
+06:31:05  PASS  canary analysis measured an error ratio of 0.5813953488372093 (limit 0.05)
+06:31:05  PASS  canary ReplicaSet api-6d7f8b57d5 is scaled to zero
+06:31:05  PASS  stable ReplicaSet api-c66588c99 has 4 of 4 pods ready
+06:31:12  PASS  20 of 20 orders to the stable Service succeeded
+06:31:12  Rehearsal passed: the bad release was stopped at the canary and rolled back automatically
+exit=0

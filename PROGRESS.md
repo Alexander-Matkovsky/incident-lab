@@ -13,31 +13,30 @@ results are in the [README](README.md) table, which `lab publish` writes from `r
 - The pinned GitHub Action commits were compared with their upstream tags.
 - The incident page was looked at in a browser at desktop and phone width.
 
+## Run and checked on a second machine (Linux x86_64, Docker 27)
+
+- The image builds, and the Compose stack starts healthy (`scripts/compose_check.sh`, five checks).
+- The generated rules load into a real Prometheus and every one evaluates; `promtool` accepts them.
+- The bad release in containers (`scripts/compose_rehearsal.sh`): the page fired after 80 s.
+- The Trivy gate of the CI workflow passes on the image.
+- The Kubernetes manifests apply to a kind cluster, and `scripts/ci/rollout_rehearsal.sh` passed on
+  two clusters. A healthy release was promoted through both canary steps.
+- All ten alerts load in the cluster's Prometheus and evaluate. The certificate expiry, pod
+  readiness, container memory and queue age metrics they read were checked to have data.
+- `terraform apply` and `terraform destroy` both complete.
+
+What running it found and fixed: Grafana could not start its Prometheus plugin on a read-only
+filesystem, and its unused plugins filled the memory limit; five fixable HIGH findings sat inside
+pip in the image; the CI cluster did not scrape cert-manager, so `CertExpiringSoon` had no data
+there; `terraform destroy` hung on a finalizer. The output of each run is in `docs/evidence`.
+
 ## Written, not run yet
 
 | Part | What it needs |
 |---|---|
-| Container image and Compose stack | A running Docker engine and the images below |
-| Kubernetes manifests, Argo Rollouts canary, Terraform | kind, kubectl, helm, terraform, and the node image below |
-| Image scan | trivy |
 | CI workflow | A GitHub repository to run in |
-| Prometheus rules in a real Prometheus | The Compose stack, or promtool |
-
-Images, compressed size for linux/arm64 as the registries report it:
-
-| Image | Size | Used by |
-|---|---|---|
-| `python:3.13-slim-trixie` | 43 MB | Dockerfile base |
-| `ghcr.io/astral-sh/uv:0.12.0` | 21 MB | Dockerfile build stage |
-| `postgres:17-alpine` | 118 MB | Compose |
-| `prom/prometheus:v3.17.0` | 109 MB | Compose |
-| `grafana/grafana:13.4.1` | 475 MB | Compose |
-| `jaegertracing/jaeger:2.23.0` | 53 MB | Compose |
-| `curlimages/curl:8.24.0` | 11 MB | Rollout rehearsal |
-| `kindest/node:v1.37.0` | 355 MB | kind cluster |
-
-The Compose path is about 820 MB in total. The images inside the three Helm charts (cert-manager,
-Argo Rollouts, kube-prometheus-stack) were not measured.
+| Ingress | An ingress controller in the cluster |
+| The image on arm64 | The container path ran on x86_64 only |
 
 ## Known gaps
 
@@ -45,12 +44,12 @@ Argo Rollouts, kube-prometheus-stack) were not measured.
 - A leak faster than two minutes escapes `MemoryNearLimit`. An alert on restarts is the missing piece.
 - The canary judges errors only. Watching memory during the canary is the next step.
 - In Kubernetes the objectives are measured at the API pods, not at the ingress.
-- The cert-manager `honorLabels` setting and the Kubernetes expressions of three alerts
-  (`MemoryNearLimit`, `CertExpiringSoon`, `ServiceUnreachable`) have never met a real cluster.
+- The container rehearsal ran once, against a Prometheus with three minutes of history.
+- In the cluster the alerts were loaded and have data, but none of them was made to fire on purpose
+  there. Only the canary analysis was.
 
 ## Next steps
 
-1. Build the image and start the Compose stack; load the generated rules into Prometheus.
-2. Apply the Kubernetes path to a kind cluster and run `scripts/ci/rollout_rehearsal.sh`.
-3. Push to GitHub and let the CI workflow run once.
-4. Add a drill for a total outage, so `ServiceUnreachable` stops being a guess.
+1. Push to GitHub and let the CI workflow run once.
+2. Add a drill for a total outage, so `ServiceUnreachable` stops being a guess.
+3. Run the five drills against the Compose stack, not only the bad release.

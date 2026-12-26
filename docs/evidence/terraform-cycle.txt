@@ -1,0 +1,35 @@
+init exit=0
+      + completed              = (known after apply)
+terraform_data.image: Creation complete after 3s [id=673456dd-c4db-7d33-90c3-6cb0a8138551]
+kind_cluster.lab: Creation complete after 36s [id=incident-lab-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5]
+kind_load.app: Creation complete after 14s [id=incident-lab|sha256:155e92dbf52ec0dd0e36ce4dc884045194c07e642ab6d217233219cccc8f6e8b]
+helm_release.argo_rollouts: Creation complete after 23s [id=argo-rollouts]
+helm_release.kube_prometheus_stack: Creation complete after 45s [id=kube-prometheus-stack]
+terraform_data.prometheus_teardown: Creation complete after 0s [id=e5f7fa86-ab21-2e99-ea7a-7be0c9aa0d46]
+helm_release.cert_manager: Creation complete after 29s [id=cert-manager]
+terraform_data.lab: Creation complete after 2s [id=9b7118d5-8459-2820-d4de-880cb5107aa8]
+Apply complete! Resources: 8 added, 0 changed, 0 destroyed.
+apply exit=0 seconds=126
+partitioned roll out complete: 1 new pods have been updated...
+job.batch/migrate condition met
+rollout: Healthy 4 available
+terraform_data.prometheus_teardown: Refreshing state... [id=e5f7fa86-ab21-2e99-ea7a-7be0c9aa0d46]
+      - completed              = true -> null
+  # terraform_data.prometheus_teardown will be destroyed
+  - resource "terraform_data" "prometheus_teardown" {
+terraform_data.prometheus_teardown: Destroying... [id=e5f7fa86-ab21-2e99-ea7a-7be0c9aa0d46]
+terraform_data.lab: Destruction complete after 0s
+terraform_data.prometheus_teardown: Provisioning with 'local-exec'...
+terraform_data.prometheus_teardown (local-exec): Executing: ["/bin/sh" "-c" "kubectl --namespace monitoring delete prometheus --all --wait --timeout=120s"]
+kind_load.app: Destruction complete after 0s
+terraform_data.image: Destruction complete after 0s
+terraform_data.prometheus_teardown (local-exec): prometheus.monitoring.coreos.com "kube-prometheus-stack-prometheus" deleted from monitoring namespace
+terraform_data.prometheus_teardown: Destruction complete after 0s
+helm_release.argo_rollouts: Destruction complete after 1s
+helm_release.cert_manager: Destruction complete after 1s
+helm_release.kube_prometheus_stack: Destruction complete after 1s
+kind_cluster.lab: Destruction complete after 2s
+Destroy complete! Resources: 8 destroyed.
+destroy exit=0 seconds=13
+kubeconfig left: 1  node containers left: 0
+cycle-done

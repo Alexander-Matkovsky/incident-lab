@@ -181,8 +181,8 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
-    # Measured at about 200 MiB right after start with one dashboard.
-    mem_limit: 384m
+    # Measured between 200 and 280 MiB right after start, before anyone opens the dashboard.
+    mem_limit: 512m
 
   jaeger:
     <<: *hardening

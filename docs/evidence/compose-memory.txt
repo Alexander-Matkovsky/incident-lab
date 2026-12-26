@@ -1,0 +1,7 @@
+incident-lab-api-1	68.91MiB / 256MiB
+incident-lab-edge-1	42.03MiB / 256MiB
+incident-lab-grafana-1	169.9MiB / 512MiB
+incident-lab-jaeger-1	18.04MiB / 512MiB
+incident-lab-postgres-1	38.48MiB / 256MiB
+incident-lab-prometheus-1	39.53MiB / 512MiB
+incident-lab-worker-1	52.4MiB / 256MiB

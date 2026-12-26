@@ -11,6 +11,9 @@ Each failure has its own sheet with the recording, the timeline and the checks
 ([desktop](docs/img/incident-sheet.jpg), [timeline and checks](docs/img/incident-timeline.jpg),
 [phone](docs/img/incident-sheet-phone.jpg)).
 
+The same failure in containers looks like this in [Grafana](docs/img/grafana-rehearsal.jpg), and
+one order crossing edge, API, queue and worker looks like this in [Jaeger](docs/img/trace.jpg).
+
 <!-- results:start (written by `lab publish` from runs/, do not edit) -->
 | Failure | Alert that fired | Noticed | Recovered | Healed | Runs passed | Range over passed runs |
 |---|---|---|---|---|---|---|
@@ -39,6 +42,16 @@ make test                     # unit tests with the coverage gate
 
 A drill takes about two minutes. It exits 0 when every check passed, 1 when one failed, 2 when it
 could not be carried out.
+
+The same service in containers, and on a local Kubernetes cluster, needs Docker:
+
+```bash
+docker compose -f deploy/compose.yaml up --build --wait -d   # PostgreSQL, Prometheus, Grafana, Jaeger
+scripts/compose_check.sh                                     # five end to end checks of the running stack
+scripts/compose_rehearsal.sh                                 # the bad release, with a real Prometheus alerting
+terraform -chdir=deploy/terraform apply                      # kind cluster, operators and the manifests
+bash scripts/ci/rollout_rehearsal.sh                         # the bad release, stopped by the canary analysis
+```
 
 ## What is in it
 
@@ -110,14 +123,21 @@ Three things the drills made visible:
 
 ## What was run, and what was not
 
+The lab and its drills ran on a Mac. The container and cluster paths ran on a second machine:
+Linux x86_64, 4 cores, Docker 27. The raw output is in [`docs/evidence`](docs/evidence).
+
 | Part | State |
 |---|---|
-| Service, platform stand-ins, five drills, incident page | Run on one machine. The numbers above are measured. |
-| Unit tests and coverage gate | Run on one machine: 660 tests, 93% branch coverage, gate at 80%. |
-| Alert rules for Prometheus | Generated from the spec and checked for drift. Not loaded into a real Prometheus yet. |
-| Container image, Compose stack | Written, and `docker compose config` accepts the file. Not built or started yet. |
-| Kubernetes manifests, Argo Rollouts canary, Terraform | Written and cross-checked by `scripts/validate_deploy.py`. Not applied to a cluster yet. |
-| CI workflow | Written, with action versions pinned to verified commits. It has not run yet. |
+| Service, platform stand-ins, five drills, incident page | Run. The numbers above are measured. |
+| Unit tests and coverage gate | Run: 660 tests, 93% branch coverage, gate at 80%. |
+| Container image and Compose stack | Built and run. `scripts/compose_check.sh` passes: an order over TLS is fulfilled by the worker through PostgreSQL, Prometheus scrapes all three targets, Grafana draws the dashboard, Jaeger holds a trace across edge, API and worker. |
+| Alert rules in a real Prometheus | Loaded and evaluating: 8 in the Compose stack, all 10 in the cluster. `promtool` accepts them. |
+| Bad release in containers | Run once. `AvailabilityFastBurn` fired 80 s after the faulty API started, and 382 of 1601 requests failed until the fix. The Prometheus was three minutes old, see the limits below. |
+| Image scan | Trivy 0.77: no HIGH or CRITICAL finding that has a fix. The first scan found five, all inside pip, which the image no longer carries. Findings without a fix remain in the Debian base. |
+| Kubernetes manifests and the canary | Applied to a kind cluster (Kubernetes 1.37). `rollout_rehearsal.sh` passed on two clusters: Argo Rollouts measured 58% and 51% failed requests on the canary and rolled back in 66 s, with 4 of 4 stable pods serving and 20 of 20 orders accepted. A healthy release was promoted through both steps in 3 min 52 s. |
+| Terraform | `apply` builds the cluster, the image, three operators and the manifests from nothing, and `destroy` removes them. The first `destroy` hung, which is now fixed in `main.tf`. |
+| CI workflow | Written, with action versions pinned to verified commits. It has not run yet: its commands were run by hand as listed above, the workflow file itself was not. |
+| Ingress | The kind cluster has no ingress controller, so the Ingress was accepted by the API and never served a request. |
 
 Alerts that no drill has fired yet, so by this project's own rule they are still guesses:
 
@@ -125,6 +145,8 @@ Alerts that no drill has fired yet, so by this project's own rule they are still
   traffic and an outage has none. Its runbook is marked untested.
 - `LatencyFastBurn`. No drill makes the service slow without making it fail.
 - The three `SlowBurn` tickets. Their six hour window is six minutes in the lab, longer than a drill.
+  `AvailabilitySlowBurn` did fire in the real Prometheus after each container rehearsal, as a side
+  effect that no check asserts.
 
 Known limits:
 
@@ -136,6 +158,14 @@ Known limits:
   never reach a pod are not counted there.
 - The Compose rules leave out `MemoryNearLimit` and `CertExpiringSoon`: nothing in that stack
   exports a container limit or probes the certificate from outside.
+- A burn rate page is slow for a partly broken release, by design. With an hour of healthy
+  history, a release that fails a quarter of all requests needs about 18 minutes to push the one
+  hour window over 14.4 times the budget. The 80 s above came from a Prometheus that had seen only
+  three minutes of traffic. The canary analysis is what stops a bad release quickly.
+- In Compose there is one API container, so replacing it is a few seconds of 502: 35 of 300
+  requests failed right after the fix in the rehearsal. The cluster runs four pods behind a rollout.
+- On a new cluster the migration Job fails twice before it succeeds, because the database's name
+  does not resolve until its pod is ready. The Job's retries cover that, and the API waits for it.
 - `MemoryNearLimit` waits two minutes. A leak that is faster than that kills the process before
   the alert fires, and nothing alerts on the restarts themselves yet.
 - In the certificate drill the time to notice is arithmetic: the certificate gets 45 seconds, the

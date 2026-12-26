@@ -1,0 +1,8 @@
+$ docker compose -f deploy/compose.yaml up --build --wait -d && scripts/compose_check.sh
+ok    seven services running, four health checks passing, migration exited 0
+ok    order accepted over TLS (lab CA verified, refused without it) and fulfilled by the worker
+ok    Prometheus scrapes api, edge and worker; 8 alerts loaded, every rule evaluates, promtool accepts rules and config (share of failed requests now: 0)
+ok    Grafana serves the dashboard (6 panels) to an anonymous viewer and reaches Prometheus
+ok    Jaeger holds a trace that crosses edge, api and worker
+All checks passed.
+exit code: 0

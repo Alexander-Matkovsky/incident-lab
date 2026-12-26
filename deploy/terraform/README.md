@@ -11,4 +11,6 @@ terraform -chdir=deploy/terraform output -raw next_steps
 terraform -chdir=deploy/terraform destroy    # deletes the cluster and everything in it
 ```
 
+`destroy` leaves one file behind, `~/.kube/incident-lab.kubeconfig`: the kind provider writes it and does not remove it.
+
 State is a local file and is not committed: the lab is disposable. Versions are pinned in `versions.tf` and `variables.tf`. No ingress controller is installed, so reach the API with the port-forward shown by `next_steps`. After a code change, `apply` rebuilds and reloads the image; change the image tag to release it as a canary.
