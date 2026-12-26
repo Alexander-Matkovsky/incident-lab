@@ -1,0 +1,33 @@
+# The public way in. This replaces the Compose edge: TLS ends here, with the certificate from
+# certificate.yaml, and requests go on to every API pod through the `api` Service.
+#
+# An Ingress only does something where an ingress controller runs. The class is Traefik
+# because ingress-nginx, the long-time default, was retired in March 2026. The Ingress API
+# itself is frozen but supported; Gateway API is where new routing features go.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: ingress
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - incident-lab.localhost
+      secretName: incident-lab-tls
+  rules:
+    - host: incident-lab.localhost
+      http:
+        paths:
+          # Only the order endpoints are public. /metrics, /healthz and /readyz stay inside
+          # the cluster.
+          - path: /orders
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  name: http

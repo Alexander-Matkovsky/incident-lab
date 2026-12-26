@@ -31,7 +31,7 @@ sends a request, so there is no error to count.
 ```bash
 kubectl get certificate -n incident-lab                 # READY and the renewal time
 kubectl describe certificaterequest -n incident-lab     # why the last request failed
-cmctl renew edge-tls -n incident-lab
+cmctl renew incident-lab-tls -n incident-lab
 ```
 
 The usual causes there: the issuer's credentials were rotated, the DNS or HTTP challenge cannot be

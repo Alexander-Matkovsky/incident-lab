@@ -1,0 +1,20 @@
+# Settings shared by the API, the worker and the migration. The names are the environment
+# variables documented in docs/design.md; the values are the documented defaults, written out
+# so the knobs are visible in one place.
+#
+# Ports and APP_VERSION are set on each workload instead: a port belongs next to its
+# containerPort, and the version changes together with the image.
+#
+# To send traces, add OTEL_EXPORTER_OTLP_ENDPOINT (for example http://collector.monitoring:4318)
+# in an overlay. Without it the service exports no spans.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: incident-lab-config
+  labels:
+    app.kubernetes.io/part-of: incident-lab
+data:
+  DB_TIMEOUT_MS: "300"
+  JOB_LEASE_SECONDS: "60"
+  JOB_MAX_ATTEMPTS: "3"
+  WORKER_STALL_SECONDS: "30"

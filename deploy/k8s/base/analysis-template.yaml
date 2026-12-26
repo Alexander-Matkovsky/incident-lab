@@ -1,0 +1,45 @@
+# The question each canary step asks: of the order requests the canary answered in the last
+# minute, what share failed with a server error? Up to 5% passes.
+#
+# Timing of one run: wait 60 s so the canary has a full minute of traffic on record, then
+# measure three times, 20 s apart. A healthy release spends about 100 s in each analysis step.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: api-error-ratio
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: release-analysis
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  args:
+    # Supplied by the Rollout: the pod template hash of the canary ReplicaSet.
+    - name: canary-hash
+  metrics:
+    - name: error-ratio
+      initialDelay: 60s
+      interval: 20s
+      count: 3
+      # No failed measurement is tolerated. A canary takes a fifth of real traffic, so the
+      # first clear sign of trouble ends it rather than waiting for a second opinion.
+      failureLimit: 0
+      # "No data" must not pass. The query returns nothing when the canary has no series yet,
+      # and NaN when it has series but served no orders; neither satisfies this condition, so
+      # a canary nobody has tested is rolled back, not promoted.
+      successCondition: len(result) > 0 && result[0] <= 0.05
+      provider:
+        prometheus:
+          # The Service the Prometheus Operator creates for every Prometheus it runs. The name
+          # does not depend on the Helm release name.
+          address: http://prometheus-operated.monitoring.svc.cluster.local:9090
+          # Only order endpoints count as traffic: probes and scrapes also hit the API and
+          # always succeed, so counting them would hide errors and fake traffic.
+          # `or vector(0)` covers the healthy case where no 5xx series exists yet.
+          # rollouts_pod_template_hash is copied from the pod label by the ServiceMonitor.
+          query: |
+            (
+              sum(rate(http_requests_total{namespace="incident-lab", rollouts_pod_template_hash="{{args.canary-hash}}", route=~"/orders.*", code=~"5.."}[1m]))
+              or vector(0)
+            )
+            /
+            sum(rate(http_requests_total{namespace="incident-lab", rollouts_pod_template_hash="{{args.canary-hash}}", route=~"/orders.*"}[1m]))

@@ -48,6 +48,11 @@ def _rounded(value: float | None, digits: int = 3) -> float | None:
     return None if value is None else round(value, digits)
 
 
+def _public(value: Any) -> Any:
+    """Records are published. A path under the home directory would name the machine's user."""
+    return value.replace(str(Path.home()), "~") if isinstance(value, str) else value
+
+
 def environment(spec: slo.Spec, rps: float) -> dict[str, Any]:
     """Where the numbers come from. No host name and no user name: neither says anything about the result."""
     mac = platform.mac_ver()[0]
@@ -116,7 +121,7 @@ def build(
             "window_s": round(measured.impact_window_s, 1),
         },
         "events": [
-            {"t": round(event["ts"] - start, 2), **{key: event[key] for key in EVENT_FIELDS if key in event}}
+            {"t": round(event["ts"] - start, 2), **{key: _public(event[key]) for key in EVENT_FIELDS if key in event}}
             for event in measured.events
         ],
         "series": {

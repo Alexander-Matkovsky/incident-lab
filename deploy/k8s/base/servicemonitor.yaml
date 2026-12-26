@@ -1,0 +1,44 @@
+# Tells the Prometheus Operator what to scrape. Each monitor names its Service exactly
+# (name label plus the scrape label), so api-stable and api-canary are left out.
+#
+# 10 s rather than the usual 30 s because the canary analysis reads a one minute rate:
+# at 30 s that window would hold two samples, and one late scrape would leave it empty.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+      incident-lab/scrape: "true"
+  # Copies the pod label rollouts-pod-template-hash onto every series (as
+  # rollouts_pod_template_hash). The canary analysis uses it to tell canary pods from stable.
+  podTargetLabels:
+    - rollouts-pod-template-hash
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+      incident-lab/scrape: "true"
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 10s

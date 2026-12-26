@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Five ways this service breaks, and how long it takes to notice and recover. Every figure comes from a recorded drill.">
+  <title>Incident Lab</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#overview">Skip to the overview</a>
+
+  <!-- Shown by app.js only when the data carries "sample": true. -->
+  <p class="sample-banner" id="sample-banner" role="note" hidden>Sample data for layout work. Not measured.</p>
+
+  <header class="wrap masthead">
+    <h1>Incident Lab</h1>
+    <p class="tagline">Five ways this service breaks, and how long it takes to notice and recover.</p>
+    <div class="masthead-foot">
+      <p class="verdict" id="verdict"></p>
+      <p class="small-print" id="generated"></p>
+    </div>
+    <p class="notice" id="notice" role="alert" hidden></p>
+    <noscript><p class="notice">This page draws its figures and charts with JavaScript. Please switch it on to read the recorded runs.</p></noscript>
+  </header>
+
+  <main class="wrap" id="main">
+    <section class="overview" id="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">Overview</h2>
+      <p class="overview-intro">Every row starts at the moment the failure was injected. All rows share one time axis.</p>
+      <ul class="legend" aria-label="Legend">
+        <li><span class="swatch swatch-broken"></span>Broken, not yet noticed</li>
+        <li><span class="swatch swatch-handled"></span>Noticed, being handled</li>
+        <li><span class="swatch swatch-recovered"></span>Recovered</li>
+      </ul>
+      <ol class="overview-rows" id="overview-rows"></ol>
+      <div class="overview-grid overview-axis" aria-hidden="true"><div class="plot" id="overview-axis"></div></div>
+    </section>
+
+    <div id="sheets"></div>
+  </main>
+
+  <footer class="wrap" id="reading">
+    <section class="reading hang" aria-labelledby="reading-title">
+      <h2 id="reading-title">How to read this page</h2>
+      <p class="honesty" id="environment-note"></p>
+      <p class="provenance" id="provenance">Every number on this page comes from a recorded run in <code>runs/</code>. Nothing is estimated.</p>
+      <div class="reading-grid">
+        <div>
+          <h3>Environment</h3>
+          <dl class="environment" id="environment"></dl>
+        </div>
+        <div>
+          <h3 id="slos-title">Objectives</h3>
+          <table aria-labelledby="slos-title">
+            <thead><tr><th scope="col">Name</th><th scope="col">Objective</th><th scope="col">What it counts</th></tr></thead>
+            <tbody id="slos"></tbody>
+          </table>
+        </div>
+        <div>
+          <h3>Timeline markers</h3>
+          <ul class="marker-key" id="marker-key"></ul>
+        </div>
+      </div>
+      <p class="small-print">Plain HTML, CSS and inline SVG. No external requests.</p>
+    </section>
+  </footer>
+
+  <!-- One incident sheet. app.js clones it per scenario and fills every data-slot from the run record. -->
+  <template id="sheet-template">
+    <section class="sheet hang">
+      <p class="sheet-number hang-number num" data-slot="number"></p>
+      <h2 data-slot="title"></h2>
+      <p class="lead" data-slot="what_breaks"></p>
+      <p class="mechanism" data-slot="mechanism"></p>
+
+      <dl class="facts">
+        <div><dt>Expected alert</dt><dd><code data-slot="expected_alert"></code></dd></div>
+        <div><dt>Protects</dt><dd data-slot="protects"></dd></div>
+        <div><dt>How it healed</dt><dd data-slot="healing"></dd></div>
+      </dl>
+
+      <!-- dt comes first in the source, the stylesheet shows the figure above its label. -->
+      <dl class="figures">
+        <div><dt data-marker="detect">Time to notice</dt><dd class="num" data-slot="detect_s"></dd></div>
+        <div><dt data-marker="mitigate">Time to mitigate</dt><dd class="num" data-slot="mitigate_s"></dd></div>
+        <div><dt data-marker="recover">Time to recover</dt><dd class="num" data-slot="recover_s"></dd></div>
+        <div class="impact"><dt>Impact</dt><dd class="num" data-slot="impact"></dd></div>
+      </dl>
+      <p class="scripted" data-slot="scripted" hidden>The runbook step was run by a script the moment its condition held. A person would be slower.</p>
+      <p class="history num" data-slot="history" hidden></p>
+
+      <div class="block">
+        <h3>Recording</h3>
+        <figure>
+          <div class="plot" role="img" data-slot="chart"></div>
+          <figcaption data-slot="caption"></figcaption>
+        </figure>
+      </div>
+
+      <div class="sheet-detail">
+        <div class="block">
+          <h3>Timeline</h3>
+          <ol class="timeline" data-slot="events"></ol>
+        </div>
+        <div>
+          <div class="block">
+            <h3>Checks</h3>
+            <table aria-label="Checks">
+              <thead><tr><th scope="col">Result</th><th scope="col">Check</th><th scope="col">Observed</th><th scope="col">Limit</th></tr></thead>
+              <tbody data-slot="checks"></tbody>
+            </table>
+          </div>
+          <div class="block">
+            <h3>Runbook, first steps</h3>
+            <ol class="steps" data-slot="steps"></ol>
+            <p class="runbook-path">Full runbook: <code data-slot="runbook_path"></code></p>
+            <p class="reproduce">Reproduce this drill:</p>
+            <pre><code data-slot="command"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </template>
+
+  <!-- The measured data, written by `lab publish` from the records under runs/. -->
+  <script src="data/runs.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

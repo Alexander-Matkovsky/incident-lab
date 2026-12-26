@@ -1,0 +1,102 @@
+# Who may connect to what. First nothing may; then one policy per workload lists its callers.
+#
+# Only incoming connections are restricted. Outgoing ones are left open because the two places
+# these pods call (the database and a trace collector) live at addresses that differ per
+# cluster, and DNS would need its own rule on top. Health probes are not affected: the kubelet
+# probes from the pod's own node, and that traffic is not subject to these policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  labels:
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  # Every pod in the namespace, including ones added later.
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# API: customer traffic from the ingress controller, scrapes from Prometheus.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # The namespace of the cluster's ingress controller. Change this one line if the
+        # controller lives elsewhere (see ingress.yaml for why it is Traefik).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+        # One list item with both selectors: Prometheus pods in the monitoring namespace,
+        # not every pod there and not Prometheus pods anywhere.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+# Worker: nothing calls it except Prometheus, for metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9100
+---
+# PostgreSQL: the three workloads that hold the database URL, and nobody else.
+# This selects nothing when the database runs outside the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: ["api", "worker", "migrate"]
+      ports:
+        - protocol: TCP
+          port: 5432

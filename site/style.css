@@ -1,0 +1,208 @@
+/* Incident Lab. A lab notebook with strip chart recordings: paper, ink and hairline rules.
+   Three signal colours, each with one meaning everywhere on the page. */
+
+:root {
+  --paper: #f6f3ec;
+  --ink: #1d1c1a;
+  --ink-soft: #55524c;               /* secondary text, 7.0:1 on paper */
+  --rule: rgba(29, 28, 26, 0.15);    /* hairlines separate things, there are no boxes */
+  --broken: #c8401f;                 /* vermilion: broken and not yet noticed. 4.5:1 */
+  --handled: #a8761a;                /* ochre: noticed, being handled. 3.6:1, so shapes only, never text */
+  --recovered: #2c6e49;              /* deep green: recovered, or a check that passed. 5.5:1 */
+
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --label: 600 0.72rem/1.3 var(--sans);
+
+  --gutter: clamp(1.25rem, 4vw, 2.5rem);
+  --margin: 0rem;                    /* notebook margin for the sheet numbers, opened on wide screens */
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.55 var(--sans); }
+h1, h2, h3, p, ol, ul, dl, dd, figure, pre { margin: 0; padding: 0; }
+h1, h2, p, li, figcaption { text-wrap: pretty; }
+ol, ul { list-style: none; }
+a { color: inherit; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+/* Every number, alert name and command is set in monospace with aligned digits. */
+code, pre, .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+code { font-size: 0.9em; }
+
+h1 { font: 400 clamp(2.75rem, 8vw, 4.5rem)/1 var(--serif); letter-spacing: -0.02em; }
+h2 { font: 400 clamp(1.7rem, 3.6vw, 2.25rem)/1.15 var(--serif); letter-spacing: -0.01em; }
+h3, dt, thead th { font: var(--label); letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-soft); }
+.tagline, .lead, .honesty { font: 400 clamp(1.15rem, 2.3vw, 1.45rem)/1.35 var(--serif); }
+.tagline, .honesty { font-style: italic; }
+.small-print { font: 0.8125rem/1.5 var(--mono); color: var(--ink-soft); }
+
+.wrap { max-width: 75rem; margin-inline: auto; padding-inline: calc(var(--gutter) + var(--margin)) var(--gutter); }
+/* A block that reaches back into the notebook margin, so its rule and its number start there. */
+.hang { position: relative; margin-left: calc(-1 * var(--margin)); padding-left: var(--margin); }
+
+.skip-link { position: absolute; top: -4rem; left: var(--gutter); z-index: 3; padding: 0.5rem 0.75rem; background: var(--paper); border: 1px solid var(--ink); }
+.skip-link:focus { top: 0.5rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Stays in view while scrolling, so no screenful of invented numbers is ever without its warning. */
+.sample-banner {
+  position: sticky; top: 0; z-index: 2;
+  padding: 0.5rem var(--gutter);
+  background: var(--ink); color: var(--paper);
+  font: 600 clamp(0.6875rem, 3vw, 0.8125rem)/1.4 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; text-align: center;
+}
+
+/* ---- Masthead ---- */
+
+.masthead { padding-block: clamp(2.5rem, 6vw, 4.25rem) clamp(2rem, 4vw, 2.75rem); }
+.tagline { max-width: 30ch; margin-top: 1rem; }
+.masthead-foot {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 2rem;
+  margin-top: 2rem; padding-top: 0.9rem; border-top: 1px solid var(--ink);
+}
+.verdict { display: flex; flex-wrap: wrap; gap: 0.3rem 1.75rem; font: 600 clamp(1rem, 1.7vw, 1.15rem)/1.4 var(--mono); }
+.verdict span { display: inline-flex; align-items: center; gap: 0.5rem; }
+.verdict-failed { color: var(--broken); }
+.notice { max-width: 60ch; margin-top: 1.5rem; padding-left: 1rem; border-left: 2px solid var(--broken); }
+
+/* ---- Overview: one row per failure on a shared time axis ---- */
+
+.overview { padding-bottom: clamp(3rem, 6vw, 4.5rem); }
+.overview-intro { max-width: 60ch; margin-top: 0.4rem; color: var(--ink-soft); }
+.legend { display: flex; flex-wrap: wrap; gap: 0.35rem 1.75rem; margin-block: 1rem 0.9rem; font-size: 0.875rem; }
+.legend li { display: flex; align-items: center; gap: 0.55rem; }
+/* The legend repeats the shapes of the bars: thick, thin, dot. Colour is never the only difference. */
+.swatch { width: 1.6rem; height: 10px; background: var(--broken); }
+.swatch-handled { height: 4px; background: var(--handled); }
+.swatch-recovered { width: 10px; border-radius: 50%; background: var(--recovered); }
+
+.overview-rows { border-bottom: 1px solid var(--rule); }
+.overview-rows > li { border-top: 1px solid var(--rule); }
+.overview-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+.overview-row { padding-top: 0.6rem; text-decoration: none; }
+.overview-row .plot { order: 1; }          /* on a phone the labels sit above the bar */
+.overview-title { font: 400 1.2rem/1.3 var(--serif); }
+.overview-title .num { font-size: 0.8125rem; color: var(--ink-soft); }
+.overview-row:hover .overview-title { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
+.overview-times { font-size: 0.8125rem; white-space: pre-wrap; color: var(--ink-soft); }
+
+/* ---- Charts. app.js draws them at the pixel width of .plot, so this text is never scaled ---- */
+
+.plot { overflow: hidden; }
+.plot svg { display: block; }
+.plot text { font: 11px var(--mono); fill: var(--ink-soft); }
+.plot .c-strong { fill: var(--ink); }
+.c-halo { paint-order: stroke; stroke: var(--paper); stroke-width: 4px; stroke-linejoin: round; }
+.c-grid { stroke: var(--ink); stroke-opacity: 0.09; }
+.c-axis, .c-mark { stroke: var(--ink); stroke-opacity: 0.6; }
+.c-shade { fill: var(--ink); fill-opacity: 0.05; }
+.c-line { fill: none; stroke: var(--ink); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.c-threshold { stroke: var(--ink); stroke-opacity: 0.75; stroke-dasharray: 5 4; }
+
+/* Signal colours for bars and markers. A shape is either solid or an outline. */
+.c-broken { color: var(--broken); }
+.c-handled { color: var(--handled); }
+.c-recovered { color: var(--recovered); }
+.c-quiet { color: var(--ink-soft); }
+.c-solid { fill: currentColor; }
+.c-open { fill: none; stroke: currentColor; stroke-width: 1.75; }
+.marker { flex: none; width: 12px; height: 12px; }
+
+/* ---- Incident sheet ---- */
+
+.sheet { padding-block: 2.25rem clamp(3rem, 6vw, 4.5rem); border-top: 2px solid var(--ink); scroll-margin-top: 2.5rem; }
+.sheet-number { margin-bottom: 0.25rem; font-size: 0.875rem; color: var(--ink-soft); }
+.lead { max-width: 40ch; margin-top: 0.6rem; }
+.mechanism { max-width: 64ch; margin-top: 0.6rem; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 0.75rem 2.75rem; margin-top: 1.5rem; padding-block: 0.8rem; border-block: 1px solid var(--rule); }
+.facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.5rem; margin-top: 0.15rem; }
+.facts .num { font-size: 0.8125rem; color: var(--ink-soft); }
+
+.figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem 1rem; margin-top: 1.5rem; }
+/* The figure is shown above its label, while the label still comes first for a screen reader. */
+.figures > div { display: flex; flex-direction: column; gap: 0.4rem; }
+.figures dt { display: flex; align-items: center; gap: 0.4rem; order: 1; }
+.figures dd { font-size: clamp(1.7rem, 5.4vw, 2.9rem); line-height: 1; letter-spacing: -0.04em; }
+.unit { font-size: 0.42em; letter-spacing: 0; color: var(--ink-soft); }
+.figures .figure-note { order: 2; font: 0.8125rem/1.4 var(--sans); letter-spacing: 0; color: var(--ink-soft); }
+.figures .impact { grid-column: 1 / -1; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.figures .impact dt { order: 0; }
+.figures .impact dd { font-size: 0.95rem; line-height: 1.5; letter-spacing: 0; }
+/* Honesty note for runbook drills: the timings above are a script's, not a person's. */
+.scripted { max-width: 64ch; margin-top: 1.25rem; padding-left: 0.9rem; border-left: 2px solid var(--handled); font-size: 0.9rem; }
+.history { margin-top: 1rem; font-size: 0.8125rem; color: var(--ink-soft); }
+
+.block { margin-top: 2.5rem; }
+.block > h3, .reading-grid h3 { margin-bottom: 0.6rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--ink); }
+figcaption { margin-top: 0.5rem; font-size: 0.8125rem; color: var(--ink-soft); }
+
+/* Timeline: time, marker, then source and text. A hairline rail runs behind the markers. */
+.timeline { position: relative; }
+.timeline::before { content: ""; position: absolute; inset-block: 0.9rem; left: calc(5rem + 5.5px); width: 1px; background: var(--rule); }
+.event { display: grid; grid-template-columns: 4.25rem 12px minmax(0, 1fr); column-gap: 0.75rem; align-items: start; padding-block: 0.4rem; }
+.event-time { font-size: 0.8125rem; line-height: 1.5rem; text-align: right; white-space: nowrap; }
+.event .marker { position: relative; margin-top: 6px; background: var(--paper); box-shadow: 0 0 0 3px var(--paper); }
+.event-body { font-size: 0.95rem; line-height: 1.5rem; }
+.event-source { margin-right: 0.6rem; font: 0.72rem/1.5rem var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+th, td { padding: 0.5rem 0.9rem 0.5rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--rule); }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { padding-top: 0; }
+tbody th { font-weight: 400; }
+td.num, .environment dd { font-size: 0.8125rem; line-height: 1.7; }
+.check-result { font-weight: 600; white-space: nowrap; }
+.check-result .marker { margin-right: 0.45rem; vertical-align: -1px; }
+
+.steps { padding-left: 1.5rem; list-style: decimal; }
+.steps li { padding: 0.2rem 0 0.2rem 0.25rem; }
+.steps li::marker { font: 0.8125rem var(--mono); color: var(--ink-soft); }
+.runbook-path, .reproduce { margin-top: 0.9rem; font-size: 0.9rem; }
+.runbook-path code, pre { overflow-wrap: anywhere; }
+pre { margin-top: 0.4rem; padding: 0.55rem 0 0.55rem 0.9rem; border-left: 2px solid var(--ink); font-size: 0.875rem; white-space: pre-wrap; }
+pre code { font-size: inherit; }
+pre code::before { content: "$ "; color: var(--ink-soft); }   /* a prompt that is not copied with the command */
+
+/* ---- How to read this page ---- */
+
+.reading { padding-block: 2.25rem 3rem; border-top: 2px solid var(--ink); }
+.honesty { max-width: 42ch; margin-block: 1.25rem 1rem; padding-left: 1.1rem; border-left: 2px solid var(--ink); }
+.provenance { max-width: 60ch; }
+.reading-grid { display: grid; gap: 2.25rem 3rem; margin-block: 2.25rem; }
+.environment > div { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); column-gap: 0.75rem; align-items: baseline; padding-block: 0.45rem; border-bottom: 1px solid var(--rule); }
+.marker-key li { display: flex; align-items: center; gap: 0.65rem; padding-block: 0.3rem; font-size: 0.9rem; }
+
+/* ---- Wide screens: the margin opens, numbers hang in it, details sit side by side ---- */
+
+@media (min-width: 60rem) {
+  :root { --margin: 6.5rem; }
+  .hang-number { position: absolute; left: 0; }
+
+  .overview-grid { grid-template-columns: 11rem minmax(0, 1fr) 20.5rem; column-gap: 1.5rem; }
+  .overview-row { padding-top: 0; }
+  .overview-row .plot { order: 0; }
+  .overview-row .hang-number { display: flex; align-items: center; inset-block: 0; }
+  .overview-axis .plot { grid-column: 2; }
+
+  .sheet-number { top: 2.15rem; margin: 0; font-size: 2.6rem; line-height: 1; letter-spacing: -0.04em; }
+  .figures { grid-template-columns: repeat(3, 10.5rem) minmax(0, 1fr); column-gap: 1.5rem; }
+  .figures .impact { grid-column: auto; padding: 0 0 0 1.5rem; border-top: 0; border-left: 1px solid var(--rule); }
+  .sheet-detail { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); column-gap: 3rem; }
+  .event-body { display: grid; grid-template-columns: 5.75rem minmax(0, 1fr); column-gap: 0.75rem; }
+  .event-source { margin-right: 0; }
+  .reading-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.5fr) minmax(0, 0.8fr); }
+}
+
+@media print {
+  .skip-link { display: none; }
+  .sample-banner { position: static; background: none; color: var(--ink); border: 2px solid var(--ink); }
+  figure, .event, tr { break-inside: avoid; }
+}

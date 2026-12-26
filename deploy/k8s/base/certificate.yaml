@@ -1,0 +1,38 @@
+# The TLS certificate for the public host, kept valid by cert-manager. In Compose the edge
+# process does this job with its own lab CA; in Kubernetes cert-manager does it.
+#
+# Self-signed, because a lab host name cannot be validated by a public CA. A real deployment
+# changes only issuerRef (for example to an ACME ClusterIssuer) and the host name.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: incident-lab-selfsigned
+  labels:
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: incident-lab-tls
+  labels:
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  # The Secret the Ingress reads. cert-manager creates and renews it.
+  secretName: incident-lab-tls
+  dnsNames:
+    - incident-lab.localhost
+  # Valid 90 days, renewed 30 days before the end. CertExpiringSoon fires at 14 days left,
+  # which a certificate only reaches after renewal has been failing for 16 days.
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    # A new key at every renewal, so a leaked key stops being useful.
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: incident-lab-selfsigned

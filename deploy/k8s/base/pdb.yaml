@@ -1,0 +1,31 @@
+# Limits what a planned disruption (a node drain, a cluster upgrade) may take away at once.
+# These do nothing against crashes; probes and replicas cover those.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  # One of four at a time: a drain still proceeds, and capacity never drops by more than a quarter.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  # One of two: the queue always keeps a consumer.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker

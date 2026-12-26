@@ -162,6 +162,13 @@ def create_apps(routing: Routing, client: httpx.AsyncClient, tracer: Tracer) -> 
     return public, admin
 
 
+def _reason(error: Exception) -> str:
+    """Why a renewal failed, without the absolute path: events end up in published run records."""
+    if isinstance(error, OSError) and error.filename:
+        return f"{error.strerror or type(error).__name__}: {Path(str(error.filename)).name}"
+    return str(error) or type(error).__name__
+
+
 class Renewer:
     """Keeps the edge certificate fresh and tells the running TLS context about a new one.
 
@@ -201,7 +208,7 @@ class Renewer:
                 events.emit(
                     "edge",
                     "renewal-failed",
-                    f"Certificate renewal failed: {error}. {info.remaining(now):.0f} s of validity left",
+                    f"Certificate renewal failed: {_reason(error)}. {info.remaining(now):.0f} s of validity left",
                     role="symptom",
                 )
             return

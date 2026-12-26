@@ -24,7 +24,8 @@ from incidentlab.store import Store
 
 SLOTS = ("a", "b")
 INITIAL_VERSION = "1.0.0"
-# Measured: an idle API process holds about 70 MB. The limit leaves room for normal work, not for a leak.
+# Measured: an API process serving the lab's steady load holds 84 to 86 MB. The limit leaves room for
+# normal work, not for a leak.
 API_MEMORY_LIMIT_MB = 256
 REPO_ROOT = Path(__file__).resolve().parents[3]
 

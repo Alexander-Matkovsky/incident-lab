@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: incident-lab
+  labels:
+    app.kubernetes.io/part-of: incident-lab
+    # Every pod here is written to meet the "restricted" Pod Security Standard. Enforcing it
+    # means the API server refuses a pod that does not, instead of trusting the manifests.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

@@ -14,6 +14,9 @@ slos:
     total: edge_requests_total
     bad: edge_requests_total{code_class="5xx"}
     runbook: docs/runbooks/database-lock.md
+    kubernetes:
+      total: http_requests_total{namespace="incident-lab", route=~"/orders.*"}
+      bad: http_requests_total{namespace="incident-lab", route=~"/orders.*", code=~"5.."}
 
   - name: latency
     description: Requests answered within 500 ms, timed at the edge.
@@ -21,6 +24,9 @@ slos:
     total: edge_request_duration_seconds_count
     good: edge_request_duration_seconds_bucket{le="0.5"}
     runbook: docs/runbooks/database-lock.md
+    kubernetes:
+      total: http_request_duration_seconds_count{namespace="incident-lab", route=~"/orders.*"}
+      good: http_request_duration_seconds_bucket{namespace="incident-lab", route=~"/orders.*", le="0.5"}
 
   - name: freshness
     description: Jobs picked up by a worker within 2 seconds of the order being accepted.
@@ -46,7 +52,15 @@ burn_alerts:
 
 # Alerts that are not burn rates. Each names the objective it protects.
 # `value` is the production threshold, `lab_value` replaces it in the lab where time is compressed.
-# `prometheus_expr` replaces the generated expression where Kubernetes exposes the signal differently.
+#
+# The lab and Compose put our own edge in front of the API, and the objectives are measured there.
+# Kubernetes has an ingress controller in that place, so an objective can name other series under
+# `kubernetes`: the API pods' own counters, which is also what the canary analysis reads. That
+# view misses requests that never reach a pod; measuring at the ingress controller is the next step.
+#
+# `kubernetes_expr` is the whole expression of an alert in Kubernetes, where the platform provides
+# the signal (cAdvisor, kube-state-metrics, cert-manager). Such an alert is left out of the Compose
+# rules, because Compose has no source for it at all.
 alerts:
   - name: QueueStalled
     severity: page
@@ -68,7 +82,7 @@ alerts:
     value: 0.8
     for: 2m
     runbook: docs/runbooks/memory-leak.md
-    prometheus_expr: >-
+    kubernetes_expr: >-
       max by (pod, container) (container_memory_working_set_bytes{namespace="incident-lab", container!=""})
       / on (pod, container)
       max by (pod, container) (kube_pod_container_resource_limits{namespace="incident-lab", resource="memory"})
@@ -84,7 +98,9 @@ alerts:
     lab_value: 25
     for: 2m
     runbook: docs/runbooks/expiring-certificate.md
-    prometheus_expr: probe_ssl_earliest_cert_expiry{job="edge-probe"} - time() < 1209600
+    kubernetes_expr: >-
+      certmanager_certificate_expiration_timestamp_seconds{namespace="incident-lab", name="incident-lab-tls"}
+      - time() < 1209600
 
 # Raised by the rollout itself, not by a rule. Listed so the alert catalogue is complete.
 notifications:

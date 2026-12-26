@@ -1,0 +1,9 @@
+# Allow-list: the image build needs exactly these four paths, so nothing else
+# (run records, the .lab state directory, .git, local virtual environments) can reach a layer.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+**/__pycache__/
+**/*.pyc

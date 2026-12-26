@@ -1,0 +1,125 @@
+# The API, released as a canary by Argo Rollouts. A Rollout is a Deployment with a release plan:
+# the same pod template, plus the steps below instead of a plain rolling update.
+#
+# This is the "basic" canary. No mesh or ingress controller shifts traffic, so the canary's
+# share of traffic is its share of pods behind the `api` Service. Four replicas make the steps
+# exact: weight 20 is one canary pod next to four stable ones, weight 50 is two next to two.
+#
+# The first deployment has nothing to compare against and skips the steps. Every later change
+# to the pod template walks through them, and a failed analysis aborts the release: the canary
+# is scaled to zero and the stable ReplicaSet keeps serving.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  replicas: 4
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  strategy:
+    canary:
+      # The controller pins each of these Services to one ReplicaSet (see api-services.yaml).
+      stableService: api-stable
+      canaryService: api-canary
+      # One extra pod at a time, and never fewer than four ready.
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 20
+        - analysis:
+            templates:
+              - templateName: api-error-ratio
+            args:
+              # The hash of the new ReplicaSet, so the query looks at canary pods only.
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        - setWeight: 50
+        - analysis:
+            templates:
+              - templateName: api-error-ratio
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        # After the last step the canary is promoted and takes all traffic.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: incident-lab
+    spec:
+      # The API never talks to the Kubernetes API, so it gets no token to do so.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: incident-lab:1.0.0
+          command: ["python", "-m", "incidentlab.api"]
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: incident-lab-config
+          env:
+            - name: PORT
+              value: "8000"
+            - name: APP_VERSION
+              value: "1.0.0"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: incident-lab-db
+                  key: DATABASE_URL
+          # Ready means the database answers: a pod that cannot reach it gets no traffic.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          # Alive means the process answers. It does not touch the database on purpose:
+          # restarting every API pod would not fix a database outage.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Keep serving for a moment after the pod is told to stop, while the Services
+              # drop it from their endpoints. Without this a few requests hit a closed port.
+              exec:
+                command: ["sleep", "5"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              # The memory-leak failure ends here: the kernel kills the container at the limit
+              # and the kubelet restarts it. MemoryNearLimit fires at 80% of this.
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

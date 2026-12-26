@@ -10,6 +10,10 @@ Two details matter and are easy to get wrong:
   restarts. `Samples.increase` treats a drop as a restart, not as negative traffic.
 - An expired certificate and a dead process produce no server-side errors at all. Only the probe,
   which connects from outside, can see them.
+- A burn alert is not judged until the monitor has watched for the whole of its long window. A lab
+  starts with no history, and a window that is mostly empty turns a handful of errors into a large
+  ratio. Prometheus has the same weakness in the first hours of a new environment; here every drill
+  is a new environment, so the monitor waits instead.
 """
 
 from __future__ import annotations
@@ -218,6 +222,7 @@ class Monitor:
         self.samples = Samples(retention_seconds=longest + 10 * interval)
         self.alerts = AlertBook()
         self._burn: dict[str, dict[str, float | None]] = {}
+        self._started = clock()
         self._last_scrape: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -275,7 +280,8 @@ class Monitor:
                     self._burn.setdefault(objective.name, {})[window] = burn
                     burns.append(burn)
                 # Both windows must agree: the long one says it matters, the short one says it is still happening.
-                condition = all(burn is not None and burn > policy.burn for burn in burns)
+                watched_whole_window = now - self._started >= self.spec.lab_seconds(policy.long)
+                condition = watched_whole_window and all(burn is not None and burn > policy.burn for burn in burns)
                 detail = {
                     "severity": policy.severity,
                     "protects": objective.name,

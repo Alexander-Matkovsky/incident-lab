@@ -28,7 +28,7 @@ not in the rollout today; it is the first follow-up this drill suggests.
 ## On Kubernetes
 
 ```bash
-kubectl top pods -n incident-lab
-kubectl get pods -n incident-lab -o wide        # RESTARTS column, and OOMKilled in `describe`
+kubectl describe pods -n incident-lab -l app.kubernetes.io/name=api | grep -A4 "Last State"   # OOMKilled
+kubectl get pods -n incident-lab -o wide        # RESTARTS column
 kubectl argo rollouts undo api -n incident-lab
 ```

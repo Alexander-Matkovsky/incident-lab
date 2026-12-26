@@ -1,0 +1,190 @@
+# The order service with its database, metrics, dashboard and traces on one machine.
+#
+#   docker compose -f deploy/compose.yaml up --build --wait
+#
+#   https://localhost:8443   the service, through the TLS edge (certificate from the lab CA)
+#   http://localhost:9090    Prometheus, with the alert rules generated from slo/slos.yaml
+#   http://localhost:3000    Grafana, read-only, opens on the dashboard
+#   http://localhost:16686   Jaeger, traces from edge to API to worker
+#
+# Every published port is bound to 127.0.0.1: nothing here is meant to be reached from the network.
+
+name: incident-lab
+
+# FOR LOCAL USE ONLY. The password below is a development default that is public in this
+# repository. Override it with POSTGRES_PASSWORD in the shell or in an untracked .env file.
+x-database-url: &database-url postgresql+psycopg://lab:${POSTGRES_PASSWORD:-lab-local-only}@postgres:5432/lab
+
+# Applied to every container: no writes outside declared mounts, no Linux capabilities,
+# no way to gain privileges through setuid binaries.
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+# The four services that run our own image.
+x-app: &app
+  <<: *hardening
+  image: incident-lab:dev
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  # The image exists only on this machine: build it, never ask a registry for it.
+  pull_policy: build
+  mem_limit: 256m
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine
+    # Start as the postgres user (uid 70 in the alpine image) so the entrypoint never needs root.
+    user: "70:70"
+    environment:
+      POSTGRES_USER: lab
+      POSTGRES_DB: lab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lab-local-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /var/run/postgresql   # socket and lock file
+      - /tmp
+    healthcheck:
+      # Over TCP on purpose: during first start the image runs a temporary server that
+      # listens on the socket only, and that one must not count as ready.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=lab", "--dbname=lab"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 256m
+
+  migrate:
+    <<: *app
+    command: ["lab", "migrate"]
+    # One shot. If it fails, the stack should stop here and say so, not retry for ever.
+    restart: "no"
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ["python", "-m", "incidentlab.api"]
+    environment:
+      PORT: "8000"
+      DATABASE_URL: *database-url
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      # Rehearse the bad release: LAB_FAULTS=error-burst docker compose -f deploy/compose.yaml up -d api
+      LAB_FAULTS: ${LAB_FAULTS:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # The slim image has no curl, but it has Python. urlopen raises on any answer of 400 or above.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    # Not published: the only way in is through the edge.
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "incidentlab.worker"]
+    environment:
+      METRICS_PORT: "9100"
+      DATABASE_URL: *database-url
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      # Answers 503 when the job loop has stalled.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  edge:
+    <<: *app
+    command: ["python", "-m", "incidentlab.edge"]
+    environment:
+      EDGE_PORT: "8443"
+      EDGE_ADMIN_PORT: "9101"
+      EDGE_UPSTREAMS: api=http://api:8000
+      EDGE_TLS_DIR: /tls
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    tmpfs:
+      # The lab CA and its key live in memory, readable by the service user only. A new CA is
+      # made at every start; copy it out with: docker compose -f deploy/compose.yaml cp edge:/tls/ca.pem .
+      - /tls:uid=10001,gid=10001,mode=0700
+    ports:
+      - "127.0.0.1:8443:8443"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h   # a lab needs hours of history, not weeks
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Generated by `lab rules` from slo/slos.yaml. Do not edit by hand.
+      - ./prometheus/rules.yaml:/etc/prometheus/rules.yaml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    mem_limit: 512m
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:13.4.1
+    environment:
+      # Read-only Grafana: everyone is an anonymous viewer and nobody can log in,
+      # so there is no admin password to keep.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      # Built-in plugins only, and no calls home.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/incident-lab.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    tmpfs:
+      # Its database and logs. Nothing to keep: the datasource and the dashboard come from files.
+      - /var/lib/grafana
+      - /var/log/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    mem_limit: 256m
+
+  jaeger:
+    <<: *hardening
+    # Jaeger v2 with no arguments is the all-in-one: OTLP in, memory storage, web UI.
+    image: jaegertracing/jaeger:2.23.0
+    tmpfs:
+      - /tmp
+    ports:
+      - "127.0.0.1:16686:16686"
+    # 4318 (OTLP over HTTP) is reached by the other containers by name and is not published.
+    mem_limit: 512m
+
+volumes:
+  postgres-data:
+  prometheus-data:

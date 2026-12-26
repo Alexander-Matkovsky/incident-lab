@@ -1,0 +1,282 @@
+# What must be true before a change is accepted:
+#
+#   test               the code is clean, tested, and the generated alert rules are up to date
+#   drills             the five failures are caused on purpose and the service notices and recovers
+#   validate           every delivery file parses and passes its own tool's checks
+#   image              the container image builds and carries no fixable serious vulnerability
+#   rollout-rehearsal  on a real cluster, a bad release is stopped at the canary and rolled back
+#
+# Third-party actions are pinned to a commit, because a tag can be moved to different code.
+# Each SHA was read from the action's own repository; the comment names the release it is.
+name: ci
+
+on:
+  # Pushes to other branches are covered by their pull request, so each change runs once.
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only by default. The one job that needs more says so itself.
+permissions:
+  contents: read
+
+# A newer commit on the same branch or pull request makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The uv that wrote uv.lock. deploy/Dockerfile uses the same version.
+  UV_VERSION: "0.12.0"
+  # The same images as deploy/compose.yaml and the same Kubernetes as deploy/terraform.
+  PROMETHEUS_IMAGE: prom/prometheus:v3.17.0
+  KUBECONFORM_IMAGE: ghcr.io/yannh/kubeconform:v0.8.0
+  KUBERNETES_VERSION: "1.37.0"
+  KIND_VERSION: v0.33.0
+  KIND_NODE_IMAGE: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  TERRAFORM_VERSION: "1.17.3"
+  # Chart versions. Kept equal to the defaults in deploy/terraform/variables.tf;
+  # scripts/validate_deploy.py fails if they drift apart.
+  ARGO_ROLLOUTS_CHART_VERSION: "2.44.2"
+  KUBE_PROMETHEUS_STACK_CHART_VERSION: "96.10.0"
+  CERT_MANAGER_CHART_VERSION: v1.22.0
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+      # --locked fails if uv.lock no longer matches pyproject.toml, instead of quietly updating it.
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      # The 80% coverage gate is in pyproject.toml, so it is the same here and on a laptop.
+      - run: uv run pytest --cov
+      # The Prometheus rules in deploy/ are generated from slo/slos.yaml. Stale files fail here.
+      - run: uv run lab rules --check
+
+  drills:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+      - run: uv sync --locked
+      # Plain Python and SQLite, no containers. Exits non-zero if any check of any drill fails.
+      - run: uv run lab drills
+      # The run records are the evidence, and matter most when a drill has failed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: drill-runs
+          path: runs/
+          if-no-files-found: error
+
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.13"
+      - name: Cross-file checks (ports, probe paths, environment names, image tags)
+        # Runs in the project environment because it needs PyYAML, which uv.lock already pins.
+        run: uv run --locked python scripts/validate_deploy.py
+
+      - name: Shell scripts
+        run: shellcheck scripts/ci/*.sh
+
+      - name: Compose file
+        run: docker compose -f deploy/compose.yaml config -q
+
+      - name: Prometheus configuration and alert rules
+        # promtool from the same image the Compose stack runs, so the checker and the server agree.
+        run: |
+          docker run --rm --volume "$PWD/deploy/prometheus:/work:ro" --entrypoint promtool \
+            "$PROMETHEUS_IMAGE" check config /work/prometheus.yml
+          docker run --rm --volume "$PWD/deploy/prometheus:/work:ro" --entrypoint promtool \
+            "$PROMETHEUS_IMAGE" check rules /work/rules.yaml
+
+      - name: Kubernetes manifests
+        # Rendered with the kustomize built into kubectl, the same one `kubectl apply -k` uses.
+        # -ignore-missing-schemas: kubeconform ships schemas for built-in kinds only, so the
+        # custom resources (Rollout, AnalysisTemplate, ServiceMonitor, PrometheusRule,
+        # Certificate, Issuer) are parsed but not checked here. The rollout rehearsal applies
+        # them to a real cluster, which is the stronger check.
+        run: |
+          kubectl kustomize deploy/k8s/overlays/lab |
+            docker run --rm --interactive "$KUBECONFORM_IMAGE" \
+              -strict -summary -ignore-missing-schemas \
+              -kubernetes-version "$KUBERNETES_VERSION" -
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Terraform
+        # validate needs the providers but no cluster and no state.
+        run: |
+          terraform -chdir=deploy/terraform fmt -check -diff
+          terraform -chdir=deploy/terraform init -backend=false -input=false
+          terraform -chdir=deploy/terraform validate
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Only to push to GHCR, and the push step runs on the default branch only.
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build
+        # Built once, to a file. The scan, the rehearsal and the push all use this exact file.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          tags: incident-lab:dev
+          outputs: type=docker,dest=${{ runner.temp }}/incident-lab.tar
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Software bill of materials
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/incident-lab.tar
+          format: cyclonedx
+          output: incident-lab.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: incident-lab.cdx.json
+          if-no-files-found: error
+
+      - name: Vulnerability scan
+        # Fails on HIGH or CRITICAL findings that have a fix. Findings without a fix are
+        # reported by the scanner's database but cannot be acted on, so they do not block.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          input: ${{ runner.temp }}/incident-lab.tar
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Hand the image to the rollout rehearsal
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/incident-lab.tar
+          if-no-files-found: error
+          retention-days: 1
+          # A layer tarball is already compressed.
+          compression-level: 0
+
+      - name: Push to GHCR
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Plain docker commands: the scanned file is loaded and pushed as it is, not rebuilt.
+        # GHCR wants a lowercase name, and the repository owner may not be.
+        run: |
+          target="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          docker load --input "$RUNNER_TEMP/incident-lab.tar"
+          docker tag incident-lab:dev "$target"
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$target"
+
+  rollout-rehearsal:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}
+
+      - name: Create a kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: ${{ env.KIND_VERSION }}
+          node_image: ${{ env.KIND_NODE_IMAGE }}
+          kubectl_version: v${{ env.KUBERNETES_VERSION }}
+          cluster_name: incident-lab
+          wait: 120s
+
+      - name: Load the image built by the image job
+        # The lab overlay asks for incident-lab:dev, which is the tag inside this file.
+        run: kind load image-archive "$RUNNER_TEMP/incident-lab.tar" --name incident-lab
+
+      - name: Install cert-manager, Argo Rollouts and Prometheus
+        # The same charts and versions as deploy/terraform/main.tf, with the same trimming:
+        # the manifests use custom resources of all three, and the canary analysis asks Prometheus.
+        run: |
+          helm upgrade --install cert-manager cert-manager \
+            --repo https://charts.jetstack.io --version "$CERT_MANAGER_CHART_VERSION" \
+            --namespace cert-manager --create-namespace \
+            --set crds.enabled=true \
+            --wait --timeout 5m
+          helm upgrade --install argo-rollouts argo-rollouts \
+            --repo https://argoproj.github.io/argo-helm --version "$ARGO_ROLLOUTS_CHART_VERSION" \
+            --namespace argo-rollouts --create-namespace \
+            --set controller.replicas=1 \
+            --wait --timeout 5m
+          helm upgrade --install kube-prometheus-stack kube-prometheus-stack \
+            --repo https://prometheus-community.github.io/helm-charts --version "$KUBE_PROMETHEUS_STACK_CHART_VERSION" \
+            --namespace monitoring --create-namespace \
+            --set alertmanager.enabled=false \
+            --set grafana.enabled=false \
+            --set nodeExporter.enabled=false \
+            --set defaultRules.create=false \
+            --set kubeApiServer.enabled=false \
+            --set kubeControllerManager.enabled=false \
+            --set kubeScheduler.enabled=false \
+            --set kubeEtcd.enabled=false \
+            --set kubeProxy.enabled=false \
+            --set coreDns.enabled=false \
+            --set prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues=false \
+            --set prometheus.prometheusSpec.ruleSelectorNilUsesHelmValues=false \
+            --wait --timeout 10m
+          # Helm waits for the operator. The Prometheus server is started by the operator
+          # afterwards, so wait for that separately.
+          kubectl --namespace monitoring wait prometheus/kube-prometheus-stack-prometheus \
+            --for=condition=Available --timeout=300s
+
+      - name: Deploy the lab overlay
+        run: kubectl apply --kustomize deploy/k8s/overlays/lab
+
+      - name: Rehearse a bad release
+        run: bash scripts/ci/rollout_rehearsal.sh
+
+      - name: Cluster state, for diagnosis
+        if: failure()
+        run: |
+          kubectl get pods --all-namespaces --output wide || true
+          kubectl --namespace incident-lab describe rollout api || true
+          kubectl --namespace incident-lab get analysisrun --output yaml || true
+          kubectl --namespace incident-lab get events --sort-by=.lastTimestamp || true
+          kubectl --namespace incident-lab logs --selector app.kubernetes.io/part-of=incident-lab --all-containers --prefix --tail=50 || true

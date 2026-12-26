@@ -1,0 +1,60 @@
+# Three Services over the same API pods.
+#
+#   api          every API pod. This is what clients and the Ingress use, so during a release
+#                traffic is split by pod count. It is also the only one Prometheus scrapes:
+#                scraping all three would count every request up to three times.
+#   api-stable   Argo Rollouts adds the stable ReplicaSet's hash to this selector.
+#   api-canary   Argo Rollouts adds the canary ReplicaSet's hash to this selector.
+#                Outside a release both point at the stable pods.
+#
+# The pinned pair gives a fixed address for "the version in production" and "the version on
+# trial", for smoke tests and for the rehearsal in scripts/ci/rollout_rehearsal.sh.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: incident-lab
+    # Selected by the ServiceMonitor in servicemonitor.yaml.
+    incident-lab/scrape: "true"
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-stable
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: api-stable
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-canary
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: api-canary
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http

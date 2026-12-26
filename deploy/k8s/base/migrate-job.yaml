@@ -1,0 +1,58 @@
+# Creates the schema. `lab migrate` is idempotent, so running it again is harmless.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels:
+    app.kubernetes.io/name: migrate
+    app.kubernetes.io/component: migration
+    app.kubernetes.io/part-of: incident-lab
+spec:
+  # The database may still be starting when this is applied. Retries back off 10 s, 20 s, 40 s...
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  # A Job's pod template cannot be changed once created. Removing the finished Job after ten
+  # minutes lets the next `kubectl apply` create it again, with a new image if there is one.
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrate
+        app.kubernetes.io/component: migration
+        app.kubernetes.io/part-of: incident-lab
+    spec:
+      # Never, so a failed attempt leaves its pod behind with its logs.
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: incident-lab:1.0.0
+          command: ["lab", "migrate"]
+          envFrom:
+            - configMapRef:
+                name: incident-lab-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: incident-lab-db
+                  key: DATABASE_URL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

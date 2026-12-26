@@ -99,7 +99,9 @@ class Scenario:
     healthy: Callable[[Sample, float | None], bool]
     detect_budget_s: float
     recover_budget_s: float
-    baseline_seconds: float = 15.0
+    # One full long window of the paging alert (1 h, which is 60 s in the lab) of boring traffic first.
+    # A shorter baseline would leave that window half empty and make detection look faster than it is.
+    baseline_seconds: float = 60.0
     boot_overrides: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
     respond_text: str | None = None
     respond: Callable[[Context], None] | None = None
@@ -364,9 +366,6 @@ SCENARIOS: tuple[Scenario, ...] = (
         healthy=_requests_succeed,
         detect_budget_s=30,
         recover_budget_s=45,
-        # The long alert window lasts 60 s in the lab. A shorter baseline would leave it half empty
-        # and make detection look faster than it is.
-        baseline_seconds=60.0,
         respond_text="Runbook step: found the migration that holds the lock and ended it",
         respond=_end_blocking_migration,
         extra_checks=_database_lock_checks,
